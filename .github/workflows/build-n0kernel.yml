@@ -82,7 +82,11 @@ jobs:
           grep -q 'lz4accel.o' lib/lz4/Makefile
           grep -q '^CONFIG_LRU_GEN=y' arch/arm64/configs/${{ matrix.device }}_defconfig
           grep -q '^# CONFIG_KSM is not set' arch/arm64/configs/${{ matrix.device }}_defconfig
-          grep -q '^# CONFIG_UKSM is not set' arch/arm64/configs/${{ matrix.device }}_defconfig
+          # KSM 关闭时 UKSM 符号不可见（mm/Kconfig: config UKSM depends on KSM），
+          # olddefconfig 不会写出 "# CONFIG_UKSM is not set"，不能硬断言该行存在
+          if grep -q '^CONFIG_KSM=y' arch/arm64/configs/${{ matrix.device }}_defconfig; then
+            grep -q '^# CONFIG_UKSM is not set' arch/arm64/configs/${{ matrix.device }}_defconfig
+          fi
           grep -q 'lru_gen/enabled' anykernel-${{ matrix.device }}/ramdisk/n0kernel/n0kernel-tune.sh
           grep -q 'persist.n0kernel.mglru.enabled' anykernel-${{ matrix.device }}/ramdisk/n0kernel/system.prop
           grep -q '^CONFIG_LRU_GEN_ENABLED=y' arch/arm64/configs/${{ matrix.device }}_defconfig
@@ -180,7 +184,11 @@ jobs:
           grep -q 'lz4accel.o' lib/lz4/Makefile
           grep -q '^CONFIG_LRU_GEN=y' arch/arm64/configs/${{ matrix.device }}_defconfig
           grep -q '^# CONFIG_KSM is not set' arch/arm64/configs/${{ matrix.device }}_defconfig
-          grep -q '^# CONFIG_UKSM is not set' arch/arm64/configs/${{ matrix.device }}_defconfig
+          # KSM 关闭时 UKSM 符号不可见（mm/Kconfig: config UKSM depends on KSM），
+          # olddefconfig 不会写出 "# CONFIG_UKSM is not set"，不能硬断言该行存在
+          if grep -q '^CONFIG_KSM=y' arch/arm64/configs/${{ matrix.device }}_defconfig; then
+            grep -q '^# CONFIG_UKSM is not set' arch/arm64/configs/${{ matrix.device }}_defconfig
+          fi
           grep -q 'lru_gen/enabled' anykernel-${{ matrix.device }}/ramdisk/n0kernel/n0kernel-tune.sh
           grep -q 'persist.n0kernel.mglru.enabled' anykernel-${{ matrix.device }}/ramdisk/n0kernel/system.prop
           grep -q '^CONFIG_LRU_GEN_ENABLED=y' arch/arm64/configs/${{ matrix.device }}_defconfig
