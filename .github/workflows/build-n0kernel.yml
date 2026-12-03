@@ -1,6 +1,18 @@
 name: Build N0kernel (cas / cmi)
 
 on:
+  push:
+    branches: [ staging ]
+    paths:
+      - 'arch/arm64/**'
+      - 'drivers/**'
+      - 'include/**'
+      - 'kernel/**'
+      - 'scripts/**'
+      - 'build_n0kernel.sh'
+      - 'anykernel-cas/**'
+      - 'anykernel-cmi/**'
+      - '.github/workflows/build-n0kernel.yml'
   workflow_dispatch:
     inputs:
       variant:
@@ -76,7 +88,30 @@ jobs:
           grep -q '^CONFIG_LRU_GEN_ENABLED=y' arch/arm64/configs/${{ matrix.device }}_defconfig
           grep -qE '__ATTR\(|lru_gen_enabled_attr' mm/vmscan.c
           grep -q 'STRICT_WARNINGS' build_n0kernel.sh
-          echo "[CI] 源码标记校验通过：原版 lz4 1.10.0 + NEON + MGLRU + KSM/UKSM 关闭 + 双设备联动"
+          # --- 本轮新增：启动链路与打包自检的回归护栏 ---
+          grep -q 'vendor/qcom/\*.dtb' build_n0kernel.sh
+          grep -q 'verify_pack' build_n0kernel.sh
+          grep -q 'tail -c 1' anykernel-${{ matrix.device }}/anykernel.sh
+          grep -q 'exec_background' anykernel-${{ matrix.device }}/ramdisk/init.n0kernel.rc
+          test "$(grep -c '^CONFIG_QPNP_SMB5_CAS=y' arch/arm64/configs/cas_defconfig)" = "1"
+          grep -q '^CONFIG_BOARD_CAS=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_FUEL_GAUGE_BQ28Z610=y' arch/arm64/configs/cas_defconfig
+          grep -q '^# CONFIG_BOARD_CMI is not set' arch/arm64/configs/cas_defconfig
+          # cas_defconfig 已从 cmi 全量底重建为 vendor/cas 基线，以下为系统能力护栏
+          grep -q '^CONFIG_SCHED_WALT=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_SCHED_CORE_CTL=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_QTI_CPU_ISOLATE_COOLING_DEVICE=y' arch/arm64/configs/cas_defconfig
+          # WALT 与 PELT 兼容层在 init/Kconfig 互斥，必须恰好一个生效
+          test "$(grep -c '^CONFIG_PELT_COMPATIBILITY_LAYER=y' arch/arm64/configs/cas_defconfig)" = "0"
+          grep -q '^CONFIG_PSI=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_REGULATOR_PM8008=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_ARMV8_DEPRECATED=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_CAMERA_CAS=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_EROFS_FS=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_ZRAM_BACKEND_ZMAKO=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_FRAME_WARN=0' arch/arm64/configs/cas_defconfig
+          test "$(grep -c '^CONFIG_STATIC_USERMODEHELPER=y' arch/arm64/configs/cas_defconfig)" = "0"
+          echo "[CI] 源码标记校验通过：原版 lz4 1.10.0 + NEON + MGLRU + KSM/UKSM 关闭 + 双设备联动 + cas 电源栈 + dtb/注入护栏"
 
       - name: Build Kernel (${{ matrix.device }} / standard)
         env:
@@ -84,7 +119,8 @@ jobs:
         run: |
           set -o pipefail
           ARGS="${{ matrix.device }}"
-          if [ "${{ inputs.local_ak3 }}" = "true" ]; then
+          # push 触发时 inputs 为空 → 默认走仓库内置模板（与 workflow_dispatch 的 default: true 一致）
+          if [ "${{ inputs.local_ak3 }}" != "false" ]; then
             ARGS="$ARGS --local-ak3"
           fi
           echo "[CI] bash build_n0kernel.sh $ARGS"
@@ -150,7 +186,30 @@ jobs:
           grep -q '^CONFIG_LRU_GEN_ENABLED=y' arch/arm64/configs/${{ matrix.device }}_defconfig
           grep -qE '__ATTR\(|lru_gen_enabled_attr' mm/vmscan.c
           grep -q 'STRICT_WARNINGS' build_n0kernel.sh
-          echo "[CI] 源码标记校验通过：原版 lz4 1.10.0 + NEON + MGLRU + KSM/UKSM 关闭 + 双设备联动"
+          # --- 本轮新增：启动链路与打包自检的回归护栏 ---
+          grep -q 'vendor/qcom/\*.dtb' build_n0kernel.sh
+          grep -q 'verify_pack' build_n0kernel.sh
+          grep -q 'tail -c 1' anykernel-${{ matrix.device }}/anykernel.sh
+          grep -q 'exec_background' anykernel-${{ matrix.device }}/ramdisk/init.n0kernel.rc
+          test "$(grep -c '^CONFIG_QPNP_SMB5_CAS=y' arch/arm64/configs/cas_defconfig)" = "1"
+          grep -q '^CONFIG_BOARD_CAS=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_FUEL_GAUGE_BQ28Z610=y' arch/arm64/configs/cas_defconfig
+          grep -q '^# CONFIG_BOARD_CMI is not set' arch/arm64/configs/cas_defconfig
+          # cas_defconfig 已从 cmi 全量底重建为 vendor/cas 基线，以下为系统能力护栏
+          grep -q '^CONFIG_SCHED_WALT=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_SCHED_CORE_CTL=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_QTI_CPU_ISOLATE_COOLING_DEVICE=y' arch/arm64/configs/cas_defconfig
+          # WALT 与 PELT 兼容层在 init/Kconfig 互斥，必须恰好一个生效
+          test "$(grep -c '^CONFIG_PELT_COMPATIBILITY_LAYER=y' arch/arm64/configs/cas_defconfig)" = "0"
+          grep -q '^CONFIG_PSI=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_REGULATOR_PM8008=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_ARMV8_DEPRECATED=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_CAMERA_CAS=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_EROFS_FS=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_ZRAM_BACKEND_ZMAKO=y' arch/arm64/configs/cas_defconfig
+          grep -q '^CONFIG_FRAME_WARN=0' arch/arm64/configs/cas_defconfig
+          test "$(grep -c '^CONFIG_STATIC_USERMODEHELPER=y' arch/arm64/configs/cas_defconfig)" = "0"
+          echo "[CI] 源码标记校验通过：原版 lz4 1.10.0 + NEON + MGLRU + KSM/UKSM 关闭 + 双设备联动 + cas 电源栈 + dtb/注入护栏"
 
       - name: Build Kernel (${{ matrix.device }} / sukisu-ultra)
         env:
@@ -158,7 +217,8 @@ jobs:
         run: |
           set -o pipefail
           ARGS="${{ matrix.device }} --ksu"
-          if [ "${{ inputs.local_ak3 }}" = "true" ]; then
+          # push 触发时 inputs 为空 → 默认走仓库内置模板（与 workflow_dispatch 的 default: true 一致）
+          if [ "${{ inputs.local_ak3 }}" != "false" ]; then
             ARGS="$ARGS --local-ak3"
           fi
           echo "[CI] bash build_n0kernel.sh $ARGS"

@@ -13,6 +13,9 @@
 #     并强制用 ksu_change.zip 覆盖 throne_tracker.c（修「安装新应用卡死」）
 #   - 支持 cas / cmi 双设备；每个设备编译后立即把产物另存 build_out/$DEVICE/（KSU 版另存 *_sukisu-ultra-v3.2.0/）
 #   - 打包用仓库内 anykernel-$DEVICE/（含定制 anykernel.sh + C 的运行时开关）
+#   - boot.img 的 dtb 段按产线规则生成：cat dts/vendor/qcom/*.dtb（对齐 AndroidKernel.mk:211），
+#     不再用 find 全树拼接（顺序不可复现，是黑屏/不开机的隐患）
+#   - 打包后 verify_pack 自检：zip 内 Image/dtb 必须与 build_out/ 逐字节一致、dtb 必须是合法 FDT
 #   - 内存优化联动：zram 默认 lz4 + CONFIG_ZRAM_ASYNC_GC + CONFIG_LRU_GEN 启用、
 #     KSM/UKSM 关闭；编译前后各做一次配置自检（verify_memopt_config），不符即拒绝编译
 #   - STRICT_WARNINGS=1（默认）：编译日志出现 error/warning 即拒绝打包
@@ -176,6 +179,7 @@ apply_config_extras() {
 KSU_OVERLAY_LIST="$ROOT/.ksu_overlay_files"
 KSU_BASELINE="$ROOT/.ksu_baseline_modified"
 KSU_NOW="$ROOT/.ksu_now_modified"
+KSU_BACKUP_DIR="$ROOT/.ksu_backup"
 KSU_REPO="mmxdxmm/SukiSU-Ultra"
 
 clone_ksu() {
@@ -204,11 +208,81 @@ restore_mglru_sched_field() {
     echo "[MGLRU] 补回后校验仍失败，拒绝编译"; exit 1; }
 }
 
+# susfs-1.5.5.zip 的 include/linux/sched.h 是整份文件，覆盖后除 MGLRU 字段外，
+# 本项目新增的 sched_isolate_* 声明也会一并丢失，导致 WALT 下 core_ctl.c /
+# cpu_isolate.c 报 implicit declaration。这里幂等补回声明块。
+ensure_sched_isolate_decls() {
+  local h="$ROOT/include/linux/sched.h"
+  grep -q 'sched_isolate_count' "$h" && return 0
+  python3 - "$h" <<'PY' || {
+import sys
+
+path = sys.argv[1]
+src = open(path).read()
+anchor = "extern void scheduler_tick(void);"
+block = """#ifdef CONFIG_HOTPLUG_CPU
+extern int sched_isolate_count(const cpumask_t *mask, bool include_offline);
+extern int sched_isolate_cpu(int cpu);
+extern int sched_unisolate_cpu(int cpu);
+extern int sched_unisolate_cpu_unlocked(int cpu);
+#else
+static inline int sched_isolate_count(const cpumask_t *mask,
+				      bool include_offline)
+{
+	cpumask_t count_mask;
+
+	if (include_offline)
+		cpumask_andnot(&count_mask, mask, cpu_online_mask);
+	else
+		return 0;
+
+	return cpumask_weight(&count_mask);
+}
+
+static inline int sched_isolate_cpu(int cpu)
+{
+	return 0;
+}
+
+static inline int sched_unisolate_cpu(int cpu)
+{
+	return 0;
+}
+
+static inline int sched_unisolate_cpu_unlocked(int cpu)
+{
+	return 0;
+}
+#endif
+
+"""
+if anchor not in src:
+    sys.exit(1)
+if "sched_isolate_count" not in src:
+    src = src.replace(anchor, block + anchor, 1)
+    open(path, "w").write(src)
+PY
+    echo "[WALT] 无法补回 sched.h 的 isolate 声明，拒绝编译"; exit 1; }
+  grep -q 'sched_isolate_count' "$h" || {
+    echo "[WALT] 补回后校验仍失败，拒绝编译"; exit 1; }
+}
+
 setup_ksu() {
   echo "[KSU] 集成 $KSU_REPO (susfs-1.5.5)"
   # 记录集成前已修改的已跟踪文件：cleanup 时只还原「集成期间新产生」的改动，
   # 不碰用户在编译前自己的未提交改动（例如刚改过的本脚本）。
   git -C "$ROOT" diff --name-only 2>/dev/null | sort > "$KSU_BASELINE" || : > "$KSU_BASELINE"
+  # susfs 的整份覆盖文件（含 include/linux/sched.h）在编译后既要清掉 susfs 内容，
+  # 又不能丢编译前的工作区改动。先把基线文件逐份备份，cleanup 时原样恢复。
+  rm -rf "$KSU_BACKUP_DIR"
+  mkdir -p "$KSU_BACKUP_DIR"
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    [ -f "$ROOT/$f" ] || continue
+    mkdir -p "$KSU_BACKUP_DIR/$(dirname "$f")"
+    cp -a "$ROOT/$f" "$KSU_BACKUP_DIR/$f" || {
+      echo "[KSU] 备份基线文件失败：$f"; exit 1; }
+  done < "$KSU_BASELINE"
   # 1) KSU 源码；仓库自带软链 drivers/kernelsu -> ../KernelSU/kernel，补齐即可生效
   if [ ! -f "$ROOT/KernelSU/kernel/Kconfig" ]; then
     clone_ksu "https://github.com/${KSU_REPO}.git" || \
@@ -227,6 +301,7 @@ setup_ksu() {
   # 3b) susfs 覆盖了 include/linux/sched.h，必须补回 MGLRU 字段；
   #     否则 mm_inline.h 的 lru_gen_in_fault() 会让 mm/page_alloc.c 编译失败。
   restore_mglru_sched_field
+  ensure_sched_isolate_decls
   # 4) 关键：覆盖 throne_tracker.c，修复「安装新应用卡死」
   unzip -o -q "$ROOT/ksu_change.zip" -d "$ROOT"
   grep -q "pkg_name_node" "$ROOT/KernelSU/kernel/throne_tracker.c" || {
@@ -239,8 +314,21 @@ setup_ksu() {
 cleanup_ksu() {
   echo "[KSU] 还原集成期的临时改动（保持源码仓库干净）"
   sed -i '/source "drivers\/kernelsu\/Kconfig"/d' "$ROOT/drivers/Kconfig" 2>/dev/null || true
+  # 优先用集成前的备份恢复；没有备份才退回 git checkout。
+  restore_ksu_file() {
+    local f="$1"
+    [ -n "$f" ] || return 0
+    if [ -f "$KSU_BACKUP_DIR/$f" ]; then
+      cp -a "$KSU_BACKUP_DIR/$f" "$ROOT/$f" 2>/dev/null || true
+    elif git -C "$ROOT" ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+      git -C "$ROOT" checkout -- "$f" 2>/dev/null || true
+    else
+      rm -f "$ROOT/$f"
+    fi
+  }
   if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git -C "$ROOT" checkout -- arch/arm64/Kconfig drivers/Makefile 2>/dev/null || true
+    restore_ksu_file arch/arm64/Kconfig
+    restore_ksu_file drivers/Makefile
     # 兜底：还原集成期间「新产生」的已跟踪文件改动。
     # KSU 构建除 susfs zip 覆盖外，还会自动给 fs/internal.h 加 path_umount() 声明
     # （4.19 未导出该函数，KSU 需要），这类文件不在 zip 清单里，必须靠 diff 基线兜住。
@@ -252,18 +340,14 @@ cleanup_ksu() {
     done
     if [ -f "$KSU_OVERLAY_LIST" ]; then
       while IFS= read -r f; do
-        [ -z "$f" ] && continue
-        if git -C "$ROOT" ls-files --error-unmatch "$f" >/dev/null 2>&1; then
-          git -C "$ROOT" checkout -- "$f" 2>/dev/null || true
-        else
-          rm -f "$ROOT/$f"
-        fi
+        restore_ksu_file "$f"
       done < "$KSU_OVERLAY_LIST"
     fi
   else
     echo "[KSU] 警告：当前目录不是 git 仓库，susfs 覆盖的文件无法自动还原，请手动检查"
   fi
   rm -f "$KSU_OVERLAY_LIST" "$KSU_BASELINE" "$KSU_NOW"
+  rm -rf "$KSU_BACKUP_DIR"
   rm -rf "$ROOT/KernelSU"
   mkdir -p "$ROOT/KernelSU"   # 保留 tarball 自带空目录；软链保持悬空但 CONFIG_KSU=n 时无害
 }
@@ -356,8 +440,10 @@ verify_source_markers() {
       echo "[verify] ${d}_defconfig 未启用 MGLRU"; exit 1; }
     grep -q '^# CONFIG_KSM is not set' "arch/arm64/configs/${d}_defconfig" || {
       echo "[verify] ${d}_defconfig 未关闭 KSM"; exit 1; }
-    grep -q '^# CONFIG_UKSM is not set' "arch/arm64/configs/${d}_defconfig" || {
-      echo "[verify] ${d}_defconfig 未关闭 UKSM"; exit 1; }
+    # UKSM 的 Kconfig 依赖 CONFIG_KSM；KSM=n 时该符号不可见，defconfig 里
+    # 不会有 "# CONFIG_UKSM is not set" 这一行。判定标准是"不出现 =y"。
+    if grep -q '^CONFIG_UKSM=y' "arch/arm64/configs/${d}_defconfig"; then
+      echo "[verify] ${d}_defconfig 仍开启 UKSM"; exit 1; fi
     grep -q 'lru_gen/enabled' "anykernel-${d}/ramdisk/n0kernel/n0kernel-tune.sh" || {
       echo "[verify] anykernel-${d} 运行时未联动 MGLRU"; exit 1; }
   done
@@ -426,6 +512,31 @@ pack_device() {
   mkdir -p "$OUT_DIR"
   ( cd "$STAGE" && zip -r9 "$OUT_DIR/$OUTNAME" . -x '*.zip' >/dev/null )
   echo "[pack:$DEVICE] 生成 $OUT_DIR/$OUTNAME"
+  verify_pack "$OUT_DIR/$OUTNAME" "$DEVICE"
+}
+
+# 打包后自检：交付物必须与 build_out/ 的构建产物逐字节一致。
+# 历史上出现过"改了 Image 但 zip 里是旧包""dtb 被 find 顺序污染"两类问题，
+# 这里用 cmp + FDT 魔数把交付物钉死在构建产物上，任何一步失败都拒绝出包。
+verify_pack() {
+  local zip=$1 DEVICE=$2
+  local SRCDIR="$ROOT/build_out/${DEVICE}${OUT_SUFFIX}"
+  local tmp
+  [ -s "$zip" ] || { echo "[pack:$DEVICE] 自检失败：zip 不存在或为空"; exit 1; }
+  tmp=$(mktemp -d)
+  unzip -q "$zip" Image dtb anykernel.sh -d "$tmp" || {
+    echo "[pack:$DEVICE] 自检失败：zip 内缺少 Image/dtb/anykernel.sh"; rm -rf "$tmp"; exit 1; }
+  cmp -s "$tmp/Image" "$SRCDIR/Image" || {
+    echo "[pack:$DEVICE] 自检失败：zip 内 Image 与 build_out 不一致"; rm -rf "$tmp"; exit 1; }
+  cmp -s "$tmp/dtb" "$SRCDIR/dtb" || {
+    echo "[pack:$DEVICE] 自检失败：zip 内 dtb 与 build_out 不一致"; rm -rf "$tmp"; exit 1; }
+  # 魔数 0xd00dfeed：确认 dtb 段是 FDT 拼接体而不是被截断/误写成别的文件
+  [ "$(head -c 4 "$tmp/dtb" | od -An -tx1 | tr -d ' \n')" = "d00dfeed" ] || {
+    echo "[pack:$DEVICE] 自检失败：dtb 不是合法 FDT（魔数不符）"; rm -rf "$tmp"; exit 1; }
+  grep -q "device.name1=${DEVICE}" "$tmp/anykernel.sh" || {
+    echo "[pack:$DEVICE] 自检失败：anykernel.sh 的 device.name1 不是 ${DEVICE}"; rm -rf "$tmp"; exit 1; }
+  rm -rf "$tmp"
+  echo "[pack:$DEVICE] 自检通过：Image/dtb 与 build_out 逐字节一致，dtb 为合法 FDT，设备名匹配"
 }
 
 # ---------- 主流程 ----------
@@ -465,7 +576,13 @@ for DEVICE in $DEVICES; do
   verify_memopt_config
   summarize_build_log "$BUILD_LOG"
   [ -f out/arch/arm64/boot/Image ] || { echo "编译失败：未生成 Image"; exit 1; }
-  find out/arch/arm64/boot/dts -name '*.dtb' -exec cat {} + > out/arch/arm64/boot/dtb
+  # boot.img 的 dtb 段必须与产线一致：AndroidKernel.mk:209-211 用
+  #   cat $(KERNEL_OUT)/arch/arm64/boot/dts/vendor/qcom/*.dtb > dtb.img
+  # 即「vendor/qcom 下的 *.dtb，按 glob 字典序拼接」。
+  # 旧实现 find 全树 + 文件系统顺序：集合相同但顺序不可复现（每次编译可能不同），
+  # 且与厂商顺序不一致；bootloader 按 board-id/msm-id 选 FDT，顺序漂移是黑屏/不开机隐患。
+  ( export LC_ALL=C; cat out/arch/arm64/boot/dts/vendor/qcom/*.dtb ) > out/arch/arm64/boot/dtb
+  [ -s out/arch/arm64/boot/dtb ] || { echo "编译失败：dtb 为空（vendor/qcom 下无 *.dtb）"; exit 1; }
 
   # 立即另存（下个设备会 rm -rf out/，避免覆盖第一个设备产物）
   mkdir -p "build_out/${DEVICE}${OUT_SUFFIX}"

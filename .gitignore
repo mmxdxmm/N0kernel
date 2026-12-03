@@ -149,3 +149,12 @@ kernel/configs/android-*.cfg
 out/
 build.sh
 dtbo_build.sh
+
+# N0kernel 本地一键构建产物（不属于源码）
+/build_out/
+/clang/
+/clang.tar.gz
+/anykernel/
+/KernelSU/
+/N0kernel_*.zip
+/build_*.log

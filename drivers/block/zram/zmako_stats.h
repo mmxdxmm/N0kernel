@@ -10,6 +10,11 @@
 #include <linux/percpu.h>
 #include <linux/types.h>
 
+/* debugfs 接口的参数类型：仅需前向声明，避免为单个指针引入 dcache.h 依赖。
+ * 缺少该声明时，参数列表内的 struct dentry 只有函数原型作用域，
+ * clang 会报 -Wvisibility（仅声明在该函数内可见）。 */
+struct dentry;
+
 struct zmako_backend_stats {
 	unsigned long compress_calls;
 	unsigned long decompress_calls;

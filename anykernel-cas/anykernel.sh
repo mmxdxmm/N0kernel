@@ -46,9 +46,13 @@ dump_boot;
 
 # 幂等注入 init.rc：开机完成后执行运行时调参脚本。
 # dump_boot 后 cwd 为 ramdisk 根；同时兼容 init.rc 位于 system/etc/init/hw/ 的机型。
+# 注入必须容错：init.rc 末行若无换行，直接 echo 追加会把 import 拼进上一条语句，
+# 导致 init 解析 init.rc 失败 -> 卡开机。这里先补换行再追加，且保持幂等。
 for rc in init.rc system/etc/init/hw/init.rc; do
   [ -f "$rc" ] || continue;
-  grep -q "init.n0kernel.rc" "$rc" || echo "import /init.n0kernel.rc" >> "$rc";
+  grep -q "init.n0kernel.rc" "$rc" && continue;
+  [ -s "$rc" ] && ! tail -c 1 "$rc" | read -r _ && echo "" >> "$rc";
+  echo "import /init.n0kernel.rc" >> "$rc";
 done;
 
 write_boot;
