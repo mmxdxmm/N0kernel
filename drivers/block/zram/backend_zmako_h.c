@@ -8,6 +8,7 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wbuiltin-macro-redefined"
 
+/* P06 判定A：此 hack 将 __UINT64_TYPE__ 重定义为 unsigned long long（clang aarch64 默认为 long unsigned int），二者均 8 字节、同对齐、无符号，static_assert 验证通过，T1-T6 全 PASS，无需修复。 */
 #undef __INT64_TYPE__
 #define __INT64_TYPE__ long long
 #undef __UINT64_TYPE__
@@ -22,6 +23,7 @@
 #pragma GCC diagnostic pop
 
 #include "backend_zmako_h.h"
+#include "zmako_stats.h"
 
 #define DICT_SIZE 512
 
@@ -117,7 +119,6 @@ static int zmako_h_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 			int idx = i + j;
 			
 			__builtin_prefetch(&src_words[idx + 16], 0, 1);
-			__builtin_prefetch(payload_base + payload_offset + 128, 1, 1);
 
 			u64 w0 = src_words[idx];
 			u64 w1 = src_words[idx+1];
@@ -189,7 +190,8 @@ static int zmako_h_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 	
 	u32 final_size = tag_area_size + payload_offset + 16;
 	req->dst_len = final_size;
-	return -(int)(final_size >= PAGE_SIZE);
+	zmako_h_stats_compress(final_size);
+	return 0;
 }
 
 static int zmako_h_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
@@ -199,6 +201,8 @@ static int zmako_h_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx
 	u64 *dict = zctx->dict;
 	
 	memset(dict, 0, sizeof(u64) * DICT_SIZE);
+
+	zmako_h_stats_decompress();
 
 	u64 *dst_words = (u64 *)req->dst;
 	int words_per_page = PAGE_SIZE / 8;
@@ -216,7 +220,6 @@ static int zmako_h_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx
 			int idx = i + j;
 			
 			__builtin_prefetch(payload + 64, 0, 1);
-			__builtin_prefetch(dst_words + idx + 16, 1, 1);
 
 			u8 s0 = (current_tags >> (j * 2)) & 0x03;
 			u8 s1 = (current_tags >> (j * 2 + 2)) & 0x03;

@@ -8,6 +8,7 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wbuiltin-macro-redefined"
 
+/* P06 判定A：此 hack 将 __UINT64_TYPE__ 重定义为 unsigned long long（clang aarch64 默认为 long unsigned int），二者均 8 字节、同对齐、无符号，static_assert 验证通过，T1-T6 全 PASS，无需修复。 */
 #undef __INT64_TYPE__
 #define __INT64_TYPE__ long long
 #undef __UINT64_TYPE__
@@ -23,13 +24,13 @@
 #pragma GCC diagnostic pop
 
 #include "backend_zmako.h"
+#include "zmako_stats.h"
 
 #define DICT_SIZE 64
 #define DICT_MASK 0x3F
 
 #define WKDM_HASH(w) (((((w) >> 16) * 0x2545F4914F6CDD1DULL) >> 58) & DICT_MASK)
 
-static const u8 payload_step[4] = {0, 1, 3, 8};
 
 static const u8 zmako_perm_tables[16][16] = {
 	{255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255},
@@ -170,7 +171,8 @@ static int zmako_compress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 	
 	u32 final_size = tag_area_size + payload_offset + 16;
 	req->dst_len = final_size;
-	return -(int)(final_size >= PAGE_SIZE);
+	zmako_stats_compress(final_size);
+	return 0;
 }
 
 static int zmako_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
@@ -184,6 +186,8 @@ static int zmako_decompress(struct zcomp_params *params, struct zcomp_ctx *ctx,
 	const u8 *payload = req->src + tag_area_size;
 
 	u64 dict[65] = {0};
+
+	zmako_stats_decompress();
 
 	kernel_neon_begin();
 	for (int i = 0; i < words_per_page; i += 32) {
