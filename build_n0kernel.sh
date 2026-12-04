@@ -7,7 +7,8 @@
 #
 # 与旧 build.sh / build_test.sh 的关键差异：
 #   - 不再 unzip Makefile2.zip/change2.zip：自定义文件已固化进仓库，解压会抹掉 A/B/C/D 的全部修复
-#   - 不再 wget setup.sh --cleanup：该远端脚本无条件执行且会污染源码；KSU 集成改为本脚本内可控流程
+#   - KSU 集成沿用原构建命令：下载 kernel/setup.sh → --cleanup → 集成 susfs-1.5.5；
+#     fork 三个分支的 REPO_BRANCH 已改为各自分支名（不再依赖不存在的 main）
 #   - AnyKernel3 克隆分支 main -> master（仓库默认分支为 master）
 #   - KSU 默认关闭（scripts/config -d KSU）；--ksu 时完整集成 SukiSU-Ultra(susfs-1.5.5)，
 #     并强制用 ksu_change.zip 覆盖 throne_tracker.c（修「安装新应用卡死」）
@@ -181,19 +182,8 @@ KSU_BASELINE="$ROOT/.ksu_baseline_modified"
 KSU_NOW="$ROOT/.ksu_now_modified"
 KSU_BACKUP_DIR="$ROOT/.ksu_backup"
 KSU_REPO="mmxdxmm/SukiSU-Ultra"
-
-clone_ksu() {
-  local URL=$1
-  rm -rf "$ROOT/KernelSU"
-  if git clone --depth=1 --branch susfs-1.5.5 "$URL" "$ROOT/KernelSU" 2>/dev/null; then
-    return 0
-  fi
-  rm -rf "$ROOT/KernelSU"
-  if git clone --depth=1 "$URL" "$ROOT/KernelSU" 2>/dev/null; then
-    git -C "$ROOT/KernelSU" checkout susfs-1.5.5 2>/dev/null && return 0
-  fi
-  return 1
-}
+# 与原构建命令一致的集成入口
+KSU_SETUP_URL="https://raw.githubusercontent.com/mmxdxmm/SukiSU-Ultra/susfs-1.5.5/kernel/setup.sh"
 
 # susfs-1.5.5.zip 内含整份 include/linux/sched.h；--ksu 时 unzip -o 会覆盖掉
 # MGLRU 的 struct task_struct::in_lru_fault 字段，而 mm_inline.h 的
@@ -283,13 +273,40 @@ setup_ksu() {
     cp -a "$ROOT/$f" "$KSU_BACKUP_DIR/$f" || {
       echo "[KSU] 备份基线文件失败：$f"; exit 1; }
   done < "$KSU_BASELINE"
-  # 1) KSU 源码；仓库自带软链 drivers/kernelsu -> ../KernelSU/kernel，补齐即可生效
-  if [ ! -f "$ROOT/KernelSU/kernel/Kconfig" ]; then
-    clone_ksu "https://github.com/${KSU_REPO}.git" || \
-      clone_ksu "${MIRROR_PREFIX}https://github.com/${KSU_REPO}.git" || {
-        echo "[KSU] KSU 源码拉取失败，无法继续（无 KSU 版本请用不带 --ksu 的构建）"; exit 1; }
+  # 1) 沿用原构建命令：wget/curl setup.sh → --cleanup → 集成 susfs-1.5.5
+  local setup_sh="$ROOT/.ksu_setup.sh"
+  local setup_url="${MIRROR_PREFIX}${KSU_SETUP_URL}"
+  echo "[KSU] 下载 ${setup_url}"
+  if ! curl -LSsf "$setup_url" -o "$setup_sh"; then
+    wget -qO "$setup_sh" "$setup_url" || { echo "[KSU] setup.sh 下载失败"; exit 1; }
   fi
+  [ -s "$setup_sh" ] || { echo "[KSU] setup.sh 内容为空"; exit 1; }
+  # setup.sh 里的 clone URL 写死直连；配了中转前缀时同步替换，其余流程保持原样
+  local ksu_clone_url="https://github.com/${KSU_REPO}.git"
+  [ -n "$MIRROR_PREFIX" ] && ksu_clone_url="${MIRROR_PREFIX}${ksu_clone_url}"
+  sed -i "s|https://github.com/mmxdxmm/SukiSU-Ultra|${ksu_clone_url}|g" "$setup_sh"
+  # 原命令所在的 if 块没有 set -e：干净仓库上 --cleanup 会因首个 [ -L ] 为假
+  # 提前退出，这里保持同样的「失败也继续」语义
+  ( cd "$ROOT" && bash "$setup_sh" --cleanup ) || true
+  ( cd "$ROOT" && bash "$setup_sh" susfs-1.5.5 ) || {
+    echo "[KSU] setup.sh 集成失败（susfs-1.5.5）"; exit 1; }
+  rm -f "$setup_sh"
   [ -f "$ROOT/KernelSU/kernel/Kconfig" ] || { echo "[KSU] KernelSU/kernel 不完整"; exit 1; }
+
+  # 1b) 校验 versionCode 基准：fork 没有 main 分支，三个分支的 REPO_BRANCH
+  #     已分别改为 nogki / susfs-1.5.5 / susfs-1.5.7。若这里仍是 main，
+  #     `git rev-list --count main` 会失败，expr 退化成 `10000 + + 700`
+  #     = 10700，低于管理器门槛（v3.1.x 为 11071 / 12143），管理器会提示
+  #     「当前 KernelSU 版本过低」并拒绝工作。
+  local repo_branch ksu_count
+  repo_branch=$(sed -n 's/^REPO_BRANCH := //p' "$ROOT/KernelSU/kernel/Makefile" | head -1)
+  echo "[KSU] kernel/Makefile REPO_BRANCH = ${repo_branch}"
+  [ "$repo_branch" = "susfs-1.5.5" ] || {
+    echo "[KSU] REPO_BRANCH=\"${repo_branch}\" 不是 susfs-1.5.5（fork 没有 main 分支），拒绝编译"; exit 1; }
+  ksu_count=$(git -C "$ROOT/KernelSU" rev-list --count "$repo_branch" 2>/dev/null || echo 0)
+  echo "[KSU] versionCode = 10000 + ${ksu_count} + 700 = $((10000 + ksu_count + 700))"
+  [ "$ksu_count" -ge 1500 ] || {
+    echo "[KSU] commit 计数异常（${ksu_count}），versionCode 会低于管理器门槛，拒绝编译"; exit 1; }
   # 2) Kconfig / Makefile（幂等；Makefile 已被改为 obj-$(CONFIG_KSU) += kernelsu/）
   grep -q 'drivers/kernelsu/Kconfig' "$ROOT/drivers/Kconfig" || \
     sed -i "/endmenu/i\source \"drivers/kernelsu/Kconfig\"" "$ROOT/drivers/Kconfig"
@@ -350,6 +367,7 @@ cleanup_ksu() {
   rm -rf "$KSU_BACKUP_DIR"
   rm -rf "$ROOT/KernelSU"
   mkdir -p "$ROOT/KernelSU"   # 保留 tarball 自带空目录；软链保持悬空但 CONFIG_KSU=n 时无害
+  ln -sfn ../KernelSU/kernel "$ROOT/drivers/kernelsu"  # setup.sh 会重建，这里保持仓库原状
 }
 
 # ---------- 内存优化特性：配置联动 + 编译前后自检 ----------
