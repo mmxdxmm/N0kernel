@@ -1,0 +1,52 @@
+name: Release cmi kernel (sukisu-ultra)
+
+on:
+  push:
+    tags:
+      - '20*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-cmi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Update and Install Dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y build-essential git curl wget bison flex zip unzip bc cpio \
+            libssl-dev libelf-dev libncurses-dev ccache lz4 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            u-boot-tools xz-utils zlib1g-dev zstd libzstd-dev python3 python3-yaml \
+            device-tree-compiler
+
+      - name: Verify SoftSMT source
+        run: |
+          set -e
+          grep -q 'config SOFTSMT' init/Kconfig
+          grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/cmi_defconfig
+          grep -q 'softsmt_sibling' include/linux/sched.h
+          grep -q 'restore_softsmt_sched_field' build_n0kernel.sh
+
+      - name: Build Kernel (cmi / sukisu-ultra)
+        env:
+          KERNEL_TAG: ${{ github.ref_name }}
+        run: |
+          set -o pipefail
+          bash build_n0kernel.sh cmi --ksu --local-ak3 2>&1 | tee out.txt
+          [ -f out/.config ] && cp out/.config config.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          body: |
+            ①集成 SoftSMT 1.0.3：EEVDF 双 lane 调度、自适应时间片、迁移阻尼、能效核偏置、O(1) lane 记账与无条件 nr_queued 校验。
+            ②修复 susfs 覆盖 sched.h 导致 SoftSMT 字段丢失，并规范化工作流产物命名与上传文件。
+          files: |
+            N0kernel_cmi_*_anykernel3.zip
+          fail_on_unmatched_files: true
