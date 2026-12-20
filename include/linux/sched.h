@@ -886,6 +886,10 @@ struct task_struct {
 
 	const struct sched_class	*sched_class;
 	struct sched_entity		se;
+#ifdef CONFIG_SOFTSMT
+	unsigned char			softsmt_sibling;	/* logical core (lane) */
+	unsigned char			softsmt_flags;	/* SOFTSMT_F_* */
+#endif
 	struct sched_rt_entity		rt;
 	u64				last_sleep_ts;
 

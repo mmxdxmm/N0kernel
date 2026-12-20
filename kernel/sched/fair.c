@@ -22,6 +22,7 @@
  */
 #include <linux/rbtree_augmented.h>
 #include "sched.h"
+#include "softsmt.h"
 
 #include <trace/events/sched.h>
 
@@ -5230,6 +5231,7 @@ enqueue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	if (!curr)
 		__enqueue_entity(cfs_rq, se);
 	se->on_rq = 1;
+	softsmt_on_enqueue(cfs_rq, se);
 
 	if (cfs_rq->nr_queued == 1) {
 		check_enqueue_throttle(cfs_rq);
@@ -5357,6 +5359,7 @@ dequeue_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
 	if (se != cfs_rq->curr)
 		__dequeue_entity(cfs_rq, se);
 	se->on_rq = 0;
+	softsmt_on_dequeue(cfs_rq, se);
 	account_entity_dequeue(cfs_rq, se);
 
 	/* return excess runtime on last dequeue */
@@ -5433,7 +5436,7 @@ pick_next_entity(struct rq *rq, struct cfs_rq *cfs_rq)
 		 */
 		return NULL;
 	}
-	return se;
+	return softsmt_pick_entity(rq, cfs_rq, se);
 }
 
 static bool check_cfs_rq_runtime(struct cfs_rq *cfs_rq);
@@ -8869,6 +8872,8 @@ static void migrate_task_rq_fair(struct task_struct *p, int new_cpu)
 	se->avg.last_update_time = 0;
 
 	update_scan_period(p, new_cpu);
+
+	softsmt_mark_migrated(p);
 }
 
 static void task_dead_fair(struct task_struct *p)
@@ -9763,6 +9768,13 @@ int can_migrate_task(struct task_struct *p, struct lb_env *env)
 		return 0;
 	}
 
+	/* SoftSMT: keep a freshly migrated task where it is. */
+	if (softsmt_migration_damp(p, env->src_rq,
+				(unsigned int)((env->flags & LBF_ACTIVE_LB) != 0))) {
+		schedstat_inc(p->se.statistics.nr_failed_migrations_hot);
+		return 0;
+	}
+
 	/*
 	 * Aggressive migration if:
 	 * 1) active balance
@@ -10610,7 +10622,9 @@ static inline void update_sg_lb_stats(struct lb_env *env,
 		unsigned long load = cpu_load(rq);
 
                 sgs->group_load += load;
-		sgs->group_util += cpu_util(i);
+		/* SoftSMT: big cores report slightly more utilisation
+		 * so cheap work stays on the cheap cores. */
+		sgs->group_util += softsmt_balance_bias(i, cpu_util(i));
 		sgs->group_runnable += cpu_runnable(rq);
 		sgs->sum_h_nr_running += rq->cfs.h_nr_runnable;
 
@@ -13254,6 +13268,8 @@ static void task_tick_fair(struct rq *rq, struct task_struct *curr, int queued)
 #endif
 
 	update_overutilized_status(task_rq(curr));
+
+	softsmt_tick(rq, curr);
 }
 
 /*

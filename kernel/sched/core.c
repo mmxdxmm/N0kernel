@@ -6,6 +6,7 @@
  *  Copyright (C) 1991-2002  Linus Torvalds
  */
 #include "sched.h"
+#include "softsmt.h"
 
 #include <linux/nospec.h>
 #include <linux/hrtimer.h>
@@ -3449,6 +3450,8 @@ int sched_fork(unsigned long clone_flags, struct task_struct *p)
 	unsigned long flags;
 
 	__sched_fork(clone_flags, p);
+
+	softsmt_task_init(p);
 	/*
 	 * We mark the process as NEW here. This guarantees that
 	 * nobody will actually run it, and a signal or other external
@@ -7837,6 +7840,7 @@ void __init sched_init(void)
 	}
 
 	set_load_weight(&init_task, false);
+	softsmt_init();
 	init_task.se.slice = sysctl_sched_base_slice,
 
 	/*

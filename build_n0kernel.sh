@@ -198,6 +198,17 @@ restore_mglru_sched_field() {
     echo "[MGLRU] 补回后校验仍失败，拒绝编译"; exit 1; }
 }
 
+# susfs-1.5.5.zip 的整份 include/linux/sched.h 还会抹掉 SoftSMT 的
+# softsmt_sibling / softsmt_flags 字段（kernel/sched/softsmt.c 直接引用，
+# 丢失后报 no member named 'softsmt_sibling'）。解包后必须幂等补回。
+restore_softsmt_sched_field() {
+  local h="$ROOT/include/linux/sched.h"
+  python3 "$ROOT/scripts/restore_softsmt_sched_fields.py" "$h" || {
+    echo "[SOFTSMT] 无法补回 sched.h 的 softsmt_* 字段，拒绝编译"; exit 1; }
+  grep -q 'softsmt_sibling' "$h" || {
+    echo "[SOFTSMT] 补回后校验仍失败，拒绝编译"; exit 1; }
+}
+
 # susfs-1.5.5.zip 的 include/linux/sched.h 是整份文件，覆盖后除 MGLRU 字段外，
 # 本项目新增的 sched_isolate_* 声明也会一并丢失，导致 WALT 下 core_ctl.c /
 # cpu_isolate.c 报 implicit declaration。这里幂等补回声明块。
@@ -319,6 +330,7 @@ setup_ksu() {
   #     否则 mm_inline.h 的 lru_gen_in_fault() 会让 mm/page_alloc.c 编译失败。
   restore_mglru_sched_field
   ensure_sched_isolate_decls
+  restore_softsmt_sched_field
   # 4) 关键：覆盖 throne_tracker.c，修复「安装新应用卡死」
   unzip -o -q "$ROOT/ksu_change.zip" -d "$ROOT"
   grep -q "pkg_name_node" "$ROOT/KernelSU/kernel/throne_tracker.c" || {

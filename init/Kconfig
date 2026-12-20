@@ -1277,6 +1277,26 @@ config SCHED_CASS
 	  their lowest P-state necessary to satisfy the overall load at any
 	  given moment.
 
+config SOFTSMT
+	bool "Software SMT (abstract one physical core as two logical cores)"
+	depends on SMP
+	help
+	  SoftSMT multiplexes a single physical core between two logical
+	  cores ("lanes").  Every task is assigned to one lane and an
+	  arbiter time-slices the two lanes over the physical runqueue, so
+	  each lane gets its own apparent scheduling stream (EEVDF eligible/
+	  deadline semantics are preserved inside a lane).
+
+	  The arbiter is work conserving: a lane without runnable work is
+	  skipped immediately, and the physical CPU can only go idle when
+	  both lanes are empty.  cpufreq/cpuidle/load balancing keep seeing
+	  the single physical runqueue, so no aggregation layer is needed.
+
+	  This is a scheduling isolation / logical core abstraction
+	  experiment; it does not create extra execution resources and
+	  promises no throughput gain.  State and controls are exported
+	  through /sys/kernel/softsmt/.
+
 config SCHED_AUTOGROUP
 	bool "Automatic process group scheduling"
 	select CGROUPS
