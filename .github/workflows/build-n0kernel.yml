@@ -92,6 +92,12 @@ jobs:
           grep -q '^CONFIG_LRU_GEN_ENABLED=y' arch/arm64/configs/${{ matrix.device }}_defconfig
           grep -qE '__ATTR\(|lru_gen_enabled_attr' mm/vmscan.c
           grep -q 'STRICT_WARNINGS' build_n0kernel.sh
+          # SoftSMT 集成护栏（1.0.3）
+          grep -q 'config SOFTSMT' init/Kconfig
+          grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/${{ matrix.device }}_defconfig
+          grep -q 'softsmt_sibling' include/linux/sched.h
+          grep -q 'restore_softsmt_sched_field' build_n0kernel.sh
+          grep -q 'softsmt' kernel/sched/Makefile
           # --- 本轮新增：启动链路与打包自检的回归护栏 ---
           grep -q 'vendor/qcom/\*.dtb' build_n0kernel.sh
           grep -q 'verify_pack' build_n0kernel.sh
@@ -128,17 +134,17 @@ jobs:
             ARGS="$ARGS --local-ak3"
           fi
           echo "[CI] bash build_n0kernel.sh $ARGS"
-          bash build_n0kernel.sh $ARGS 2>&1 | tee "build_${{ matrix.device }}_standard.txt"
+          bash build_n0kernel.sh $ARGS 2>&1 | tee out.txt
+          [ -f out/.config ] && cp out/.config config.txt
 
-      - name: Upload flashable zip
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: N0kernel_${{ matrix.device }}_standard_anykernel3
+          name: build-output-${{ matrix.device }}-standard
           path: |
-            N0kernel_${{ matrix.device }}_*_anykernel3.zip
-            build_${{ matrix.device }}_standard.txt
-            build_${{ matrix.device }}.log
-            build_out/${{ matrix.device }}/.config
+            out.txt
+            N0kernel_*
+            config.txt
           if-no-files-found: error
 
   sukisu-ultra:
@@ -194,6 +200,12 @@ jobs:
           grep -q '^CONFIG_LRU_GEN_ENABLED=y' arch/arm64/configs/${{ matrix.device }}_defconfig
           grep -qE '__ATTR\(|lru_gen_enabled_attr' mm/vmscan.c
           grep -q 'STRICT_WARNINGS' build_n0kernel.sh
+          # SoftSMT 集成护栏（1.0.3）
+          grep -q 'config SOFTSMT' init/Kconfig
+          grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/${{ matrix.device }}_defconfig
+          grep -q 'softsmt_sibling' include/linux/sched.h
+          grep -q 'restore_softsmt_sched_field' build_n0kernel.sh
+          grep -q 'softsmt' kernel/sched/Makefile
           # --- 本轮新增：启动链路与打包自检的回归护栏 ---
           grep -q 'vendor/qcom/\*.dtb' build_n0kernel.sh
           grep -q 'verify_pack' build_n0kernel.sh
@@ -230,15 +242,15 @@ jobs:
             ARGS="$ARGS --local-ak3"
           fi
           echo "[CI] bash build_n0kernel.sh $ARGS"
-          bash build_n0kernel.sh $ARGS 2>&1 | tee "build_${{ matrix.device }}_sukisu-ultra.txt"
+          bash build_n0kernel.sh $ARGS 2>&1 | tee out.txt
+          [ -f out/.config ] && cp out/.config config.txt
 
-      - name: Upload flashable zip
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: N0kernel_${{ matrix.device }}_sukisu-ultra-v3.2.0_anykernel3
+          name: build-output-${{ matrix.device }}-sukisu-ultra
           path: |
-            N0kernel_${{ matrix.device }}_*_anykernel3.zip
-            build_${{ matrix.device }}_sukisu-ultra.txt
-            build_${{ matrix.device }}_sukisu-ultra-v3.2.0.log
-            build_out/${{ matrix.device }}_sukisu-ultra-v3.2.0/.config
+            out.txt
+            N0kernel_*
+            config.txt
           if-no-files-found: error
