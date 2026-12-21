@@ -82,6 +82,26 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Delete all existing releases and old tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="${{ github.repository }}"
+          echo "Deleting all existing releases..."
+          gh api --paginate "repos/${repo}/releases?per_page=100" --jq '.[].id' | while read -r id; do
+            [ -n "$id" ] || continue
+            gh api -X DELETE "repos/${repo}/releases/${id}" || true
+          done
+          echo "Deleting all tags except current tag ${{ github.ref_name }}..."
+          gh api --paginate "repos/${repo}/tags?per_page=100" --jq '.[].name' | while read -r tag; do
+            [ -n "$tag" ] || continue
+            if [ "$tag" = "${{ github.ref_name }}" ]; then
+              continue
+            fi
+            gh api -X DELETE "repos/${repo}/git/refs/tags/${tag}" || true
+          done
+
       - name: Download all cmi dist artifacts
         uses: actions/download-artifact@v4
         with:
@@ -105,6 +125,7 @@ jobs:
             - susfs+kpm 版：使用 SukiSU-Ultra susfs-1.5.5 分支，集成 `susfs-1.5.5.zip` 与 `ksu_change.zip`，启用 `CONFIG_KPM`，并在打包前自动执行 `patch_linux` v0.12.0 修补 Image。
             - 无 susfs/kpm 版：改用 SukiSU-Ultra `nogki` 分支，不解压 susfs 包；用 `ksu_chang_nogik.zip` 修复 `throne_tracker.c` 的 VFS 死锁（安装新应用卡死）；显式关闭 `CONFIG_KPM` 与 SUSFS 选项，不注入 KernelPatch。
             - cas/cmi 与三种形态均采用独立的源码覆盖/还原周期、独立构建目录与独立命名，避免交叉污染。
+            - `susfs-1.5.5.zip` 已预先重打包固化 `sched.h` 字段与标准 4.19 kallsyms 布局，编译期不再运行 Python 补丁脚本。
           files: |
             dist/N0kernel_cmi_*_anykernel3.zip
           fail_on_unmatched_files: true
