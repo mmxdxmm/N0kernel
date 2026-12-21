@@ -197,6 +197,7 @@ mem_limit         	WO	specifies the maximum amount of memory ZRAM can
 writeback_limit   	WO	specifies the maximum amount of write IO zram
 				can write out to backing device as 4KB unit
 writeback_limit_enable  RW	show and set writeback_limit feature
+compressed_writeback	RW	show and set compressed writeback feature
 max_comp_streams  	RW	the number of possible concurrent compress
 				operations
 comp_algorithm    	RW	show and change the compression algorithm
@@ -338,6 +339,13 @@ Admin can request writeback of those idle pages at right timing via::
 	echo idle > /sys/block/zramX/writeback
 
 With the command, zram will writeback idle pages from memory to the storage.
+
+By default zram enables the ``compressed_writeback`` feature, which causes
+zram to write compressed pages to the backing device, thus avoiding
+decompression overhead.  If raw (decompressed) writeback is required, disable
+this feature before initializing the ``zramX`` device::
+
+	$ echo no > /sys/block/zramX/compressed_writeback
 
 Additionally, if a user choose to writeback only huge and idle pages
 this can be accomplished with::

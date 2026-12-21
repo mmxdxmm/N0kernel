@@ -138,6 +138,14 @@ Description:
 		amount of writeback ZRAM can do. The limit could be changed
 		in run time.
 
+What:		/sys/block/zram<id>/compressed_writeback
+Date:		December 2025
+Contact:	Richard Chang <richardycc@chromium.org>
+Description:
+		The compressed_writeback file is read-write and toggles the
+		compressed writeback feature (enabled by default). It must be
+		configured before the zram device is initialized.
+
 What:		/sys/block/zram<id>/recomp_algorithm
 Date:		November 2022
 Contact:	Sergey Senozhatsky <senozhatsky@chromium.org>

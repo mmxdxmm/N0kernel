@@ -135,6 +135,7 @@ struct zram {
 	struct file *backing_dev;
 	spinlock_t wb_limit_lock;
 	bool wb_limit_enable;
+	bool wb_compressed;
 	u64 bd_wb_limit;
 	struct block_device *bdev;
 	unsigned long *bitmap;
