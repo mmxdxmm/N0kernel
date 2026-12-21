@@ -45,8 +45,9 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           body: |
-            ①集成 SoftSMT 1.0.3：EEVDF 双 lane 调度、自适应时间片、迁移阻尼、能效核偏置、O(1) lane 记账与无条件 nr_queued 校验。
-            ②修复 susfs 覆盖 sched.h 导致 SoftSMT 字段丢失，并规范化工作流产物命名与上传文件。
+            ①移植主线 zram compressed writeback：回写时直接把压缩后的 zram 对象写入后备块设备，避免回写前的解压开销；读回时按需解压，异步读解压延迟到高优先级工作队列执行，并保留 obj_size、压缩优先级与 ZRAM_HUGE 元数据。
+            ②新增 `/sys/block/zramX/compressed_writeback` 开关，默认开启（1）；如需原始（解压后）回写，可在设备初始化前执行 `echo 0 > /sys/block/zramX/compressed_writeback` 关闭。
+            ③同步补充 zram 文档与 sysfs ABI 说明。
           files: |
             N0kernel_cmi_*_anykernel3.zip
           fail_on_unmatched_files: true
