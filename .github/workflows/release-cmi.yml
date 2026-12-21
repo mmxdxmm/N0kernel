@@ -82,26 +82,6 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Delete all existing releases and old tags
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          repo="${{ github.repository }}"
-          echo "Deleting all existing releases..."
-          gh api --paginate "repos/${repo}/releases?per_page=100" --jq '.[].id' | while read -r id; do
-            [ -n "$id" ] || continue
-            gh api -X DELETE "repos/${repo}/releases/${id}" || true
-          done
-          echo "Deleting all tags except current tag ${{ github.ref_name }}..."
-          gh api --paginate "repos/${repo}/tags?per_page=100" --jq '.[].name' | while read -r tag; do
-            [ -n "$tag" ] || continue
-            if [ "$tag" = "${{ github.ref_name }}" ]; then
-              continue
-            fi
-            gh api -X DELETE "repos/${repo}/git/refs/tags/${tag}" || true
-          done
-
       - name: Download all cmi dist artifacts
         uses: actions/download-artifact@v4
         with:
