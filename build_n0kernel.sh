@@ -224,119 +224,38 @@ KSU_BUILD_DESC="$KSU_BRANCH"
 # 与分支对应的集成入口
 KSU_SETUP_URL="https://raw.githubusercontent.com/mmxdxmm/SukiSU-Ultra/${KSU_BRANCH}/kernel/setup.sh"
 
-# susfs-1.5.5.zip 内含整份 include/linux/sched.h；--ksu 时 unzip -o 会覆盖掉
-# MGLRU 的 struct task_struct::in_lru_fault 字段，而 mm_inline.h 的
-# lru_gen_in_fault() 在 CONFIG_LRU_GEN 下仍引用它，mm/page_alloc.c 会直接
-# 报 "no member named 'in_lru_fault' in 'struct task_struct'"。
-# 覆盖后幂等补回，同时保留 SUSFS 自己的 ANDROID_KABI/KSU 字段。
-restore_mglru_sched_field() {
-  local h="$ROOT/include/linux/sched.h"
-  python3 "$ROOT/scripts/restore_mglru_sched_field.py" "$h" || {
-    echo "[MGLRU] 无法补回 sched.h 的 in_lru_fault 字段，拒绝编译"; exit 1; }
-  grep -q 'in_lru_fault' "$h" || {
-    echo "[MGLRU] 补回后校验仍失败，拒绝编译"; exit 1; }
-}
+# susfs-1.5.5.zip 已重打包固化以下兼容修复，编译时不再运行 python 补丁脚本：
+#   - include/linux/sched.h 已包含 MGLRU in_lru_fault、SoftSMT softsmt_sibling/
+#     softsmt_flags 与 WALT sched_isolate_* 声明（并保留 SUSFS 自身字段）
+#   - kernel/kallsyms.c 已恢复标准 4.19 8 字节 kallsyms_num_syms/kallsyms_markers
+#     布局（保留 CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS 逻辑），兼容 KernelPatch
+# 这里只做覆盖后的完整性断言，防止误用未重打包的原始 zip。
 
-# susfs-1.5.5.zip 的整份 include/linux/sched.h 还会抹掉 SoftSMT 的
-# softsmt_sibling / softsmt_flags 字段（kernel/sched/softsmt.c 直接引用，
-# 丢失后报 no member named 'softsmt_sibling'）。解包后必须幂等补回。
-restore_softsmt_sched_field() {
-  local h="$ROOT/include/linux/sched.h"
-  python3 "$ROOT/scripts/restore_softsmt_sched_fields.py" "$h" || {
-    echo "[SOFTSMT] 无法补回 sched.h 的 softsmt_* 字段，拒绝编译"; exit 1; }
-  grep -q 'softsmt_sibling' "$h" || {
-    echo "[SOFTSMT] 补回后校验仍失败，拒绝编译"; exit 1; }
-}
-
-# susfs-1.5.5.zip 的 include/linux/sched.h 是整份文件，覆盖后除 MGLRU 字段外，
-# 本项目新增的 sched_isolate_* 声明也会一并丢失，导致 WALT 下 core_ctl.c /
-# cpu_isolate.c 报 implicit declaration。这里幂等补回声明块。
-ensure_sched_isolate_decls() {
-  local h="$ROOT/include/linux/sched.h"
-  grep -q 'sched_isolate_count' "$h" && return 0
-  python3 - "$h" <<'PY' || {
-import sys
-
-path = sys.argv[1]
-src = open(path).read()
-anchor = "extern void scheduler_tick(void);"
-block = """#ifdef CONFIG_HOTPLUG_CPU
-extern int sched_isolate_count(const cpumask_t *mask, bool include_offline);
-extern int sched_isolate_cpu(int cpu);
-extern int sched_unisolate_cpu(int cpu);
-extern int sched_unisolate_cpu_unlocked(int cpu);
-#else
-static inline int sched_isolate_count(const cpumask_t *mask,
-				      bool include_offline)
-{
-	cpumask_t count_mask;
-
-	if (include_offline)
-		cpumask_andnot(&count_mask, mask, cpu_online_mask);
-	else
-		return 0;
-
-	return cpumask_weight(&count_mask);
-}
-
-static inline int sched_isolate_cpu(int cpu)
-{
-	return 0;
-}
-
-static inline int sched_unisolate_cpu(int cpu)
-{
-	return 0;
-}
-
-static inline int sched_unisolate_cpu_unlocked(int cpu)
-{
-	return 0;
-}
-#endif
-
-"""
-if anchor not in src:
-    sys.exit(1)
-if "sched_isolate_count" not in src:
-    src = src.replace(anchor, block + anchor, 1)
-    open(path, "w").write(src)
-PY
-    echo "[WALT] 无法补回 sched.h 的 isolate 声明，拒绝编译"; exit 1; }
-  grep -q 'sched_isolate_count' "$h" || {
-    echo "[WALT] 补回后校验仍失败，拒绝编译"; exit 1; }
-}
-
-restore_std_kallsyms_layout() {
-  # 与 KernelPatch kptools 兼容的标准 4.19 kallsyms 表项宽度：
-  #   kernel/kallsyms.c  : unsigned long kallsyms_num_syms / kallsyms_markers[]
-  #   scripts/kallsyms.c : PTR (arm64 8 字节) 输出
-  # susfs-1.5.5.zip 内含改用 4 字节 .long 的旧 kernel/kallsyms.c，覆盖后必须恢复。
-  python3 - "$ROOT/kernel/kallsyms.c" "$ROOT/scripts/kallsyms.c" <<'PY' || {
-import sys
-
-kpath, spath = sys.argv[1], sys.argv[2]
-ksrc = open(kpath).read()
-ksrc = ksrc.replace("extern const unsigned int kallsyms_num_syms",
-                    "extern const unsigned long kallsyms_num_syms")
-ksrc = ksrc.replace("extern const unsigned int kallsyms_markers[] __weak;",
-                    "extern const unsigned long kallsyms_markers[] __weak;")
-open(kpath, "w").write(ksrc)
-
-ssrc = open(spath).read()
-ssrc = ssrc.replace('printf("\\t.long\\t%u\\n", table_cnt);',
-                    'printf("\\tPTR\\t%u\\n", table_cnt);')
-ssrc = ssrc.replace('printf("\\t.long\\t%u\\n", markers[i]);',
-                    'printf("\\tPTR\\t%d\\n", markers[i]);')
-open(spath, "w").write(ssrc)
-
-assert "extern const unsigned long kallsyms_num_syms" in open(kpath).read()
-assert "extern const unsigned long kallsyms_markers[] __weak;" in open(kpath).read()
-assert 'printf("\\tPTR\\t%u\\n", table_cnt);' in open(spath).read()
-assert 'printf("\\tPTR\\t%d\\n", markers[i]);' in open(spath).read()
-PY
-    echo "[verify] 无法恢复标准 4.19 kallsyms 表布局，KernelPatch 将无法解析 Image"; exit 1; }
+verify_std_kallsyms_layout() {
+  local kallsyms="$ROOT/kernel/kallsyms.c"
+  local scripts_kallsyms="$ROOT/scripts/kallsyms.c"
+  grep -q 'extern const unsigned long kallsyms_num_syms' "$kallsyms" || {
+    echo "[verify] kernel/kallsyms.c 的 kallsyms_num_syms 不是标准 4.19 unsigned long 布局"; exit 1; }
+  grep -q 'extern const unsigned long kallsyms_markers\[\] __weak;' "$kallsyms" || {
+    echo "[verify] kernel/kallsyms.c 的 kallsyms_markers 不是标准 4.19 unsigned long 布局"; exit 1; }
+  grep -q 'PTR.*table_cnt' "$scripts_kallsyms" || {
+    echo "[verify] scripts/kallsyms.c 未按 PTR 输出 kallsyms_num_syms"; exit 1; }
+  grep -q 'PTR.*markers\[i\]' "$scripts_kallsyms" || {
+    echo "[verify] scripts/kallsyms.c 未按 PTR 输出 kallsyms_markers"; exit 1; }
   echo "[verify] kallsyms 表布局 OK（标准 4.19 8 字节表项，KernelPatch 兼容）"
+}
+
+verify_susfs_sched_fields() {
+  local sched="$ROOT/include/linux/sched.h"
+  grep -q 'in_lru_fault' "$sched" || {
+    echo "[verify] susfs sched.h 缺少 MGLRU in_lru_fault（susfs-1.5.5.zip 未重打包？）"; exit 1; }
+  grep -q 'softsmt_sibling' "$sched" || {
+    echo "[verify] susfs sched.h 缺少 SoftSMT softsmt_sibling（susfs-1.5.5.zip 未重打包？）"; exit 1; }
+  grep -q 'softsmt_flags' "$sched" || {
+    echo "[verify] susfs sched.h 缺少 SoftSMT softsmt_flags（susfs-1.5.5.zip 未重打包？）"; exit 1; }
+  grep -q 'sched_isolate_count' "$sched" || {
+    echo "[verify] susfs sched.h 缺少 WALT sched_isolate_* 声明（susfs-1.5.5.zip 未重打包？）"; exit 1; }
+  echo "[verify] susfs-1.5.5.zip 重打包静态校验 OK（sched.h 字段完整）"
 }
 
 setup_ksu() {
@@ -396,15 +315,13 @@ setup_ksu() {
   if [ "$KSU_HAS_SUSFS" = "1" ]; then
     unzip -Z1 "$ROOT/susfs-1.5.5.zip" | grep -v '/$' >> "$KSU_OVERLAY_LIST"
     unzip -o -q "$ROOT/susfs-1.5.5.zip" -d "$ROOT"
-    # susfs 覆盖了 include/linux/sched.h，必须补回 MGLRU/SoftSMT/WALT 字段
-    restore_mglru_sched_field
-    ensure_sched_isolate_decls
-    restore_softsmt_sched_field
+    # 重打包后的 zip 直接携带修好的 sched.h / kallsyms.c，只做静态断言
+    verify_susfs_sched_fields
+    verify_std_kallsyms_layout
   else
-    echo "[KSU] nogki 形态：略过 susfs-1.5.5.zip 解压与 sched.h python 补丁"
+    echo "[KSU] nogki 形态：略过 susfs-1.5.5.zip 解压与 sched.h 校验"
+    verify_std_kallsyms_layout
   fi
-  # susfs zip 内的 kernel/kallsyms.c 会破坏 KernelPatch 兼容，统一恢复标准布局
-  restore_std_kallsyms_layout
   # 4) 关键：用 ksu_change.zip / ksu_chang_nogik.zip 修复「安装新应用卡死」VFS 死锁
   unzip -Z1 "$ROOT/$KSU_CHANGE_ZIP" | grep -v '/$' >> "$KSU_OVERLAY_LIST"
   unzip -o -q "$ROOT/$KSU_CHANGE_ZIP" -d "$ROOT"
@@ -551,6 +468,7 @@ verify_source_markers() {
     grep -q 'lru_gen/enabled' "anykernel-${d}/ramdisk/n0kernel/n0kernel-tune.sh" || {
       echo "[verify] anykernel-${d} 运行时未联动 MGLRU"; exit 1; }
   done
+  verify_std_kallsyms_layout
   echo "[verify] 源码标记 OK（原版 lz4 1.10.0 + NEON + MGLRU + KSM/UKSM 关闭 + 双设备联动）"
 }
 

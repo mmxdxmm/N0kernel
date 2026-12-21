@@ -100,7 +100,10 @@ jobs:
           grep -q 'config SOFTSMT' init/Kconfig
           grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/${{ matrix.device }}_defconfig
           grep -q 'softsmt_sibling' include/linux/sched.h
-          grep -q 'restore_softsmt_sched_field' build_n0kernel.sh
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'softsmt_sibling'
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'in_lru_fault'
+          unzip -p susfs-1.5.5.zip kernel/kallsyms.c | grep -q 'extern const unsigned long kallsyms_markers'
+          grep -q 'verify_susfs_sched_fields' build_n0kernel.sh
           grep -q 'softsmt' kernel/sched/Makefile
           # --- 本轮新增：启动链路与打包自检的回归护栏 ---
           grep -q 'vendor/qcom/\*.dtb' build_n0kernel.sh
@@ -208,7 +211,10 @@ jobs:
           grep -q 'config SOFTSMT' init/Kconfig
           grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/${{ matrix.device }}_defconfig
           grep -q 'softsmt_sibling' include/linux/sched.h
-          grep -q 'restore_softsmt_sched_field' build_n0kernel.sh
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'softsmt_sibling'
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'in_lru_fault'
+          unzip -p susfs-1.5.5.zip kernel/kallsyms.c | grep -q 'extern const unsigned long kallsyms_markers'
+          grep -q 'verify_susfs_sched_fields' build_n0kernel.sh
           grep -q 'softsmt' kernel/sched/Makefile
           # --- 本轮新增：启动链路与打包自检的回归护栏 ---
           grep -q 'vendor/qcom/\*.dtb' build_n0kernel.sh

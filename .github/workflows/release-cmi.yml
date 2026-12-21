@@ -45,8 +45,12 @@ jobs:
           grep -q 'PTR.*table_cnt' scripts/kallsyms.c
           grep -q 'config SOFTSMT' init/Kconfig
           grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/cmi_defconfig
-          grep -q 'restore_softsmt_sched_field' build_n0kernel.sh
-          grep -q 'restore_std_kallsyms_layout' build_n0kernel.sh
+          grep -q 'verify_susfs_sched_fields' build_n0kernel.sh
+          grep -q 'verify_std_kallsyms_layout' build_n0kernel.sh
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'softsmt_sibling'
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'in_lru_fault'
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'sched_isolate_count'
+          unzip -p susfs-1.5.5.zip kernel/kallsyms.c | grep -q 'extern const unsigned long kallsyms_markers'
           grep -q 'KSU_NOGKI' build_n0kernel.sh
           grep -q 'ksu_chang_nogik.zip' build_n0kernel.sh
           test -f ksu_change.zip

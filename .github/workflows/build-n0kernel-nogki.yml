@@ -69,7 +69,7 @@ jobs:
           # nogki 形态开关：分支 nogki、ksu_chang_nogik.zip、关闭 KPM、不解压 susfs
           grep -q 'KSU_NOGKI' build_n0kernel.sh
           grep -q 'ksu_chang_nogik.zip' build_n0kernel.sh
-          grep -q 'restore_std_kallsyms_layout' build_n0kernel.sh
+          grep -q 'verify_std_kallsyms_layout' build_n0kernel.sh
           test -f build_n0kernel_nogki.sh
           test -f ksu_chang_nogik.zip
           unzip -l ksu_chang_nogik.zip | grep -q 'KernelSU/kernel/throne_tracker.c'
@@ -78,7 +78,7 @@ jobs:
           grep -q 'config SOFTSMT' init/Kconfig
           grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/${{ matrix.device }}_defconfig
           grep -q 'softsmt_sibling' include/linux/sched.h
-          grep -q 'restore_softsmt_sched_field' build_n0kernel.sh
+          grep -q 'verify_susfs_sched_fields' build_n0kernel.sh
           grep -q 'softsmt' kernel/sched/Makefile
           grep -q 'vendor/qcom/\*.dtb' build_n0kernel.sh
           grep -q 'verify_pack' build_n0kernel.sh
