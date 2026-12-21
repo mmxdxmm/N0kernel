@@ -1,4 +1,4 @@
-name: Release cmi kernel (sukisu-ultra)
+name: Release cmi kernel (noroot / susfs+kpm / nogki)
 
 on:
   push:
@@ -9,8 +9,20 @@ permissions:
   contents: write
 
 jobs:
-  release-cmi:
+  build:
+    name: Build cmi / ${{ matrix.slug }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - slug: noroot
+            script: build_n0kernel_noroot.sh
+          - slug: susfskpm
+            script: build_n0kernel_susfs_kpm.sh
+          - slug: nogki
+            script: build_n0kernel_nogki.sh
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,30 +36,71 @@ jobs:
             u-boot-tools xz-utils zlib1g-dev zstd libzstd-dev python3 python3-yaml \
             device-tree-compiler
 
-      - name: Verify SoftSMT source
+      - name: Verify sources
         run: |
           set -e
+          grep -q 'config ZRAM_ASYNC_GC' drivers/block/zram/Kconfig
+          grep -q 'compressed_writeback' drivers/block/zram/zram_drv.c
+          grep -q 'extern const unsigned long kallsyms_markers' kernel/kallsyms.c
+          grep -q 'PTR.*table_cnt' scripts/kallsyms.c
           grep -q 'config SOFTSMT' init/Kconfig
           grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/cmi_defconfig
-          grep -q 'softsmt_sibling' include/linux/sched.h
           grep -q 'restore_softsmt_sched_field' build_n0kernel.sh
+          grep -q 'restore_std_kallsyms_layout' build_n0kernel.sh
+          grep -q 'KSU_NOGKI' build_n0kernel.sh
+          grep -q 'ksu_chang_nogik.zip' build_n0kernel.sh
+          test -f ksu_change.zip
+          test -f ksu_chang_nogik.zip
+          unzip -l ksu_chang_nogik.zip | grep -q 'KernelSU/kernel/throne_tracker.c'
+          grep -q 'pkg_name_node' <(unzip -p ksu_chang_nogik.zip KernelSU/kernel/throne_tracker.c)
+          test -f build_n0kernel_noroot.sh
+          test -f build_n0kernel_susfs_kpm.sh
+          test -f build_n0kernel_nogki.sh
 
-      - name: Build Kernel (cmi / sukisu-ultra)
+      - name: Build cmi (${{ matrix.slug }})
         env:
           KERNEL_TAG: ${{ github.ref_name }}
         run: |
           set -o pipefail
-          bash build_n0kernel.sh cmi --ksu --local-ak3 2>&1 | tee out.txt
+          bash ${{ matrix.script }} cmi --local-ak3 2>&1 | tee out.txt
           [ -f out/.config ] && cp out/.config config.txt
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.slug }}
+          path: |
+            N0kernel_cmi_*_anykernel3.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all cmi dist artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           body: |
-            ①移植主线 zram compressed writeback：回写时直接把压缩后的 zram 对象写入后备块设备，避免回写前的解压开销；读回时按需解压，异步读解压延迟到高优先级工作队列执行，并保留 obj_size、压缩优先级与 ZRAM_HUGE 元数据。
-            ②新增 `/sys/block/zramX/compressed_writeback` 开关，默认开启（1）；如需原始（解压后）回写，可在设备初始化前执行 `echo 0 > /sys/block/zramX/compressed_writeback` 关闭。
-            ③同步补充 zram 文档与 sysfs ABI 说明。
+            cmi（Xiaomi Mi 10 Pro）三个版本：
+            ① 无 root 标准版：`N0kernel_cmi_${{ github.ref_name }}_anykernel3.zip`
+            ② SukiSU-Ultra susfs+kpm 版：`N0kernel_cmi_(susfs+kpm)sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
+            ③ SukiSU-Ultra 无 susfs/kpm 版（nogki）：`N0kernel_cmi_sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
+
+            更新内容：
+            - zram 移植主线 compressed writeback：压缩对象直接回写后备块设备，读回按需解压，`/sys/block/zramX/compressed_writeback` 默认开启（1）；KernelPatch 修补链路同步修复。
+            - 恢复标准 Linux 4.19 kallsyms 表布局（8 字节 `kallsyms_num_syms`/`kallsyms_markers`），修复 `patch_linux` 无法解析/修补本内核镜像的问题。
+            - susfs+kpm 版：使用 SukiSU-Ultra susfs-1.5.5 分支，集成 `susfs-1.5.5.zip` 与 `ksu_change.zip`，启用 `CONFIG_KPM`，并在打包前自动执行 `patch_linux` v0.12.0 修补 Image。
+            - 无 susfs/kpm 版：改用 SukiSU-Ultra `nogki` 分支，不解压 susfs 包；用 `ksu_chang_nogik.zip` 修复 `throne_tracker.c` 的 VFS 死锁（安装新应用卡死）；显式关闭 `CONFIG_KPM` 与 SUSFS 选项，不注入 KernelPatch。
+            - cas/cmi 与三种形态均采用独立的源码覆盖/还原周期、独立构建目录与独立命名，避免交叉污染。
           files: |
-            N0kernel_cmi_*_anykernel3.zip
+            dist/N0kernel_cmi_*_anykernel3.zip
           fail_on_unmatched_files: true

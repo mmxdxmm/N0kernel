@@ -1,0 +1,111 @@
+name: Build N0kernel nogki (cas / cmi)
+
+on:
+  push:
+    branches: [ staging ]
+    paths:
+      - 'arch/arm64/**'
+      - 'drivers/**'
+      - 'include/**'
+      - 'kernel/**'
+      - 'scripts/**'
+      - 'build_n0kernel.sh'
+      - 'build_n0kernel_nogki.sh'
+      - 'ksu_chang_nogik.zip'
+      - 'anykernel-cas/**'
+      - 'anykernel-cmi/**'
+      - '.github/workflows/build-n0kernel-nogki.yml'
+  workflow_dispatch:
+    inputs:
+      local_ak3:
+        description: '跳过 AnyKernel3 clone，直接用仓库内置 anykernel-<device>/ 模板（默认开启）'
+        required: false
+        type: boolean
+        default: true
+      kernel_tag:
+        description: '刷机 zip 名中的版本串；留空 = 编译当天日期 YYYYMMDD（如 20261221）'
+        required: false
+        type: string
+        default: ''
+
+# 第三种形态：SukiSU-Ultra 无 SUSFS / 无 KPM 版
+# - 源码来自 SukiSU-Ultra 的 nogki 分支（不是 susfs-1.5.5）
+# - 不解压 susfs-1.5.5.zip，仅用 ksu_chang_nogik.zip 覆盖 throne_tracker.c 修复 VFS 死锁
+# - 显式关闭 CONFIG_KPM 与任何 SUSFS 配置，不执行 patch_linux
+# - 产物：N0kernel_<device>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
+jobs:
+  sukisu-ultra-nogki:
+    name: sukisu-ultra-nogki / ${{ matrix.device }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [cas, cmi]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Update and Install Dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y build-essential git curl wget bison flex zip unzip bc cpio \
+            libssl-dev libelf-dev libncurses-dev ccache lz4 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            u-boot-tools xz-utils zlib1g-dev zstd libzstd-dev python3 python3-yaml \
+            device-tree-compiler
+
+      - name: Verify nogki variant sources (${{ matrix.device }})
+        run: |
+          set -e
+          python3 -c "import yaml; d=yaml.safe_load(open('.github/workflows/build-n0kernel-nogki.yml')); assert 'sukisu-ultra-nogki' in d['jobs']"
+          grep -q 'config ZRAM_ASYNC_GC' drivers/block/zram/Kconfig
+          grep -q 'zram_gc_work' drivers/block/zram/zram_drv.c
+          grep -q 'compressed_writeback' drivers/block/zram/zram_drv.c
+          # KernelPatch 需要标准 4.19 8 字节 kallsyms 表布局
+          grep -q 'extern const unsigned long kallsyms_num_syms' kernel/kallsyms.c
+          grep -q 'extern const unsigned long kallsyms_markers' kernel/kallsyms.c
+          grep -q 'PTR.*table_cnt' scripts/kallsyms.c
+          # nogki 形态开关：分支 nogki、ksu_chang_nogik.zip、关闭 KPM、不解压 susfs
+          grep -q 'KSU_NOGKI' build_n0kernel.sh
+          grep -q 'ksu_chang_nogik.zip' build_n0kernel.sh
+          grep -q 'restore_std_kallsyms_layout' build_n0kernel.sh
+          test -f build_n0kernel_nogki.sh
+          test -f ksu_chang_nogik.zip
+          unzip -l ksu_chang_nogik.zip | grep -q 'KernelSU/kernel/throne_tracker.c'
+          grep -q 'pkg_name_node' <(unzip -p ksu_chang_nogik.zip KernelSU/kernel/throne_tracker.c)
+          # 原有内核特性护栏
+          grep -q 'config SOFTSMT' init/Kconfig
+          grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/${{ matrix.device }}_defconfig
+          grep -q 'softsmt_sibling' include/linux/sched.h
+          grep -q 'restore_softsmt_sched_field' build_n0kernel.sh
+          grep -q 'softsmt' kernel/sched/Makefile
+          grep -q 'vendor/qcom/\*.dtb' build_n0kernel.sh
+          grep -q 'verify_pack' build_n0kernel.sh
+          test "$(grep -c '^CONFIG_QPNP_SMB5_CAS=y' arch/arm64/configs/cas_defconfig)" = "1"
+          grep -q '^CONFIG_BOARD_CAS=y' arch/arm64/configs/cas_defconfig
+          grep -q '^# CONFIG_BOARD_CMI is not set' arch/arm64/configs/cas_defconfig
+          echo "[CI] nogki 源码标记校验通过"
+
+      - name: Build Kernel (${{ matrix.device }} / sukisu-ultra-nogki)
+        env:
+          KERNEL_TAG: ${{ inputs.kernel_tag }}
+        run: |
+          set -o pipefail
+          ARGS="${{ matrix.device }}"
+          if [ "${{ inputs.local_ak3 }}" != "false" ]; then
+            ARGS="$ARGS --local-ak3"
+          fi
+          echo "[CI] bash build_n0kernel_nogki.sh $ARGS"
+          bash build_n0kernel_nogki.sh $ARGS 2>&1 | tee out.txt
+          [ -f out/.config ] && cp out/.config config.txt
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-output-${{ matrix.device }}-sukisu-ultra-nogki
+          path: |
+            out.txt
+            N0kernel_*
+            config.txt
+          if-no-files-found: error

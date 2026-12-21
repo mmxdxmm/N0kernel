@@ -10,9 +10,14 @@
 #   - KSU 集成沿用原构建命令：下载 kernel/setup.sh → --cleanup → 集成 susfs-1.5.5；
 #     fork 三个分支的 REPO_BRANCH 已改为各自分支名（不再依赖不存在的 main）
 #   - AnyKernel3 克隆分支 main -> master（仓库默认分支为 master）
-#   - KSU 默认关闭（scripts/config -d KSU）；--ksu 时完整集成 SukiSU-Ultra(susfs-1.5.5)，
-#     并强制用 ksu_change.zip 覆盖 throne_tracker.c（修「安装新应用卡死」）
-#   - 支持 cas / cmi 双设备；每个设备编译后立即把产物另存 build_out/$DEVICE/（KSU 版另存 *_sukisu-ultra-v3.2.0/）
+#   - KSU 默认关闭（scripts/config -d KSU）；提供三种互不污染的编译形态：
+#       * 无 root 标准版：默认（不加 --ksu）
+#       * SukiSU-Ultra (susfs+kpm)：--ksu，使用 susfs-1.5.5 分支 + susfs-1.5.5.zip +
+#         ksu_change.zip，开启 CONFIG_KPM，打包前用 patch_linux 修补 Image
+#       * SukiSU-Ultra (无 susfs/kpm)：--ksu-nogki，使用 nogki 分支，不解压 susfs zip，
+#         用 ksu_chang_nogik.zip 修复 throne_tracker.c，显式关闭 CONFIG_KPM/SUSFS，不注入 KernelPatch
+#   - 支持 cas / cmi 双设备；每个设备的 KSU 源覆盖独立 setup/cleanup 隔离，产物另存
+#     build_out/$DEVICE<后缀>/ 并生成各自命名的刷机 zip
 #   - 打包用仓库内 anykernel-$DEVICE/（含定制 anykernel.sh + C 的运行时开关）
 #   - boot.img 的 dtb 段按产线规则生成：cat dts/vendor/qcom/*.dtb（对齐 AndroidKernel.mk:211），
 #     不再用 find 全树拼接（顺序不可复现，是黑屏/不开机的隐患）
@@ -23,7 +28,7 @@
 #   - zip 名中的版本串默认取编译当天日期 YYYYMMDD（可用 KERNEL_TAG 显式覆盖）
 #
 # 用法:
-#   bash build_n0kernel.sh cas|cmi|all [--ksu] [--pack-only] [--local-ak3]
+#   bash build_n0kernel.sh cas|cmi|all [--ksu | --ksu-nogki] [--pack-only] [--local-ak3]
 # 详见 usage()。
 
 set -e
@@ -50,8 +55,12 @@ usage() {
   all          一次编译 cas + cmi（每个设备编译后立即另存 build_out/$DEVICE/）
 
 选项:
-  --ksu        启用 KSU：拉取 SukiSU-Ultra(susfs-1.5.5) + susfs-1.5.5.zip 补丁 +
-               ksu_change.zip 覆盖 throne_tracker.c（默认关闭；产物另存 *_sukisu-ultra-v3.2.0/）
+  --ksu        SukiSU-Ultra (susfs+kpm)：拉取 susfs-1.5.5 分支 + susfs-1.5.5.zip +
+               ksu_change.zip，开启 CONFIG_KPM，打包前执行 patch_linux 修补 Image；
+               产物命名 N0kernel_<dev>_(susfs+kpm)sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
+  --ksu-nogki  SukiSU-Ultra (无 susfs/kpm)：拉取 nogki 分支，不解压 susfs 包，
+               仅用 ksu_chang_nogik.zip 覆盖 throne_tracker.c，关闭 CONFIG_KPM/SUSFS；
+               产物命名 N0kernel_<dev>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
   --pack-only  仅用 build_out/ 下已有 Image+dtb 打包刷机 zip（不编译）
   --local-ak3  跳过 AnyKernel3 clone，直接用仓库内置 anykernel-$DEVICE/ 模板
   -h/--help    显示本帮助
@@ -63,19 +72,22 @@ usage() {
   CLANG_URL_OVERRIDE  直接指定工具链完整下载 URL（优先级高于 MIRROR_PREFIX）
 
 示例:
-  bash build_n0kernel.sh cas
+  bash build_n0kernel.sh cas                    # 无 root 标准版
   bash build_n0kernel.sh all
-  bash build_n0kernel.sh cmi --ksu
+  bash build_n0kernel.sh cmi --ksu              # susfs+kpm 版
+  bash build_n0kernel.sh cmi --ksu-nogki        # 无 susfs/kpm 版
+  bash build_n0kernel.sh cmi --ksu-nogki --local-ak3
   OUT_DIR=/workspace bash build_n0kernel.sh all --pack-only --local-ak3
 EOF
 }
 
 [ $# -ge 1 ] || { usage; exit 1; }
 DEVICE_ARG=$1; shift
-KSU=0; PACK_ONLY=0; LOCAL_AK3=0
+KSU=0; KSU_NOGKI=0; PACK_ONLY=0; LOCAL_AK3=0
 for arg in "$@"; do
   case "$arg" in
-    --ksu)       KSU=1;;
+    --ksu)       KSU=1; KSU_NOGKI=0;;
+    --ksu-nogki) KSU=1; KSU_NOGKI=1;;
     --pack-only) PACK_ONLY=1;;
     --local-ak3) LOCAL_AK3=1;;
     -h|--help)   usage; exit 0;;
@@ -88,10 +100,21 @@ case "$DEVICE_ARG" in
   *) echo "未知设备: $DEVICE_ARG"; usage; exit 1;;
 esac
 
-# SukiSU-Ultra 版产物与刷机包独立命名/独立目录，绝不覆盖无 KSU 版本
-# 后缀用准确版本标识 sukisu-ultra-v3.2.0（历史曾用 _ksu，易与 KSU 变量名混淆）
+# 三种形态产物独立命名/独立目录，绝不互相覆盖：
+#   无 root:            N0kernel_<dev>_<tag>_anykernel3.zip
+#   susfs+kpm:          N0kernel_<dev>_(susfs+kpm)sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
+#   无 susfs/kpm(nogki): N0kernel_<dev>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
 OUT_SUFFIX=""
-[ "$KSU" = "1" ] && OUT_SUFFIX="_sukisu-ultra-v3.2.0"
+KSU_VARIANT=""
+if [ "$KSU" = "1" ]; then
+  if [ "$KSU_NOGKI" = "1" ]; then
+    OUT_SUFFIX="_sukisu-ultra-v3.2.0"
+    KSU_VARIANT="sukisu-ultra-nogki"
+  else
+    OUT_SUFFIX="_(susfs+kpm)sukisu-ultra-v3.2.0"
+    KSU_VARIANT="sukisu-ultra-susfskpm"
+  fi
+fi
 
 # ---------- 工具链：clang/bin/clang 已存在则跳过；否则从 clang.tar.gz 解压 ----------
 if [ "$PACK_ONLY" = "1" ]; then
@@ -182,8 +205,24 @@ KSU_BASELINE="$ROOT/.ksu_baseline_modified"
 KSU_NOW="$ROOT/.ksu_now_modified"
 KSU_BACKUP_DIR="$ROOT/.ksu_backup"
 KSU_REPO="mmxdxmm/SukiSU-Ultra"
-# 与原构建命令一致的集成入口
-KSU_SETUP_URL="https://raw.githubusercontent.com/mmxdxmm/SukiSU-Ultra/susfs-1.5.5/kernel/setup.sh"
+# 按编译形态选择 SukiSU-Ultra 分支与补丁覆盖：
+#   --ksu       -> susfs-1.5.5 分支 + susfs-1.5.5.zip + ksu_change.zip（带 SUSFS/KPM）
+#   --ksu-nogki -> nogki 分支，仅 ksu_chang_nogik.zip 修 throne_tracker.c（无 SUSFS/KPM）
+KSU_BRANCH="susfs-1.5.5"
+KSU_CHANGE_ZIP="ksu_change.zip"
+KSU_HAS_SUSFS=1
+KSU_ENABLE_KPM=1
+if [ "$KSU_NOGKI" = "1" ]; then
+  KSU_BRANCH="nogki"
+  KSU_CHANGE_ZIP="ksu_chang_nogik.zip"
+  KSU_HAS_SUSFS=0
+  KSU_ENABLE_KPM=0
+fi
+KSU_BUILD_DESC="$KSU_BRANCH"
+[ "$KSU_HAS_SUSFS" = "1" ] && KSU_BUILD_DESC="$KSU_BRANCH + susfs-1.5.5.zip (susfs+kpm)" || \
+  KSU_BUILD_DESC="$KSU_BRANCH (no susfs/kpm)"
+# 与分支对应的集成入口
+KSU_SETUP_URL="https://raw.githubusercontent.com/mmxdxmm/SukiSU-Ultra/${KSU_BRANCH}/kernel/setup.sh"
 
 # susfs-1.5.5.zip 内含整份 include/linux/sched.h；--ksu 时 unzip -o 会覆盖掉
 # MGLRU 的 struct task_struct::in_lru_fault 字段，而 mm_inline.h 的
@@ -268,12 +307,44 @@ PY
     echo "[WALT] 补回后校验仍失败，拒绝编译"; exit 1; }
 }
 
+restore_std_kallsyms_layout() {
+  # 与 KernelPatch kptools 兼容的标准 4.19 kallsyms 表项宽度：
+  #   kernel/kallsyms.c  : unsigned long kallsyms_num_syms / kallsyms_markers[]
+  #   scripts/kallsyms.c : PTR (arm64 8 字节) 输出
+  # susfs-1.5.5.zip 内含改用 4 字节 .long 的旧 kernel/kallsyms.c，覆盖后必须恢复。
+  python3 - "$ROOT/kernel/kallsyms.c" "$ROOT/scripts/kallsyms.c" <<'PY' || {
+import sys
+
+kpath, spath = sys.argv[1], sys.argv[2]
+ksrc = open(kpath).read()
+ksrc = ksrc.replace("extern const unsigned int kallsyms_num_syms",
+                    "extern const unsigned long kallsyms_num_syms")
+ksrc = ksrc.replace("extern const unsigned int kallsyms_markers[] __weak;",
+                    "extern const unsigned long kallsyms_markers[] __weak;")
+open(kpath, "w").write(ksrc)
+
+ssrc = open(spath).read()
+ssrc = ssrc.replace('printf("\\t.long\\t%u\\n", table_cnt);',
+                    'printf("\\tPTR\\t%u\\n", table_cnt);')
+ssrc = ssrc.replace('printf("\\t.long\\t%u\\n", markers[i]);',
+                    'printf("\\tPTR\\t%d\\n", markers[i]);')
+open(spath, "w").write(ssrc)
+
+assert "extern const unsigned long kallsyms_num_syms" in open(kpath).read()
+assert "extern const unsigned long kallsyms_markers[] __weak;" in open(kpath).read()
+assert 'printf("\\tPTR\\t%u\\n", table_cnt);' in open(spath).read()
+assert 'printf("\\tPTR\\t%d\\n", markers[i]);' in open(spath).read()
+PY
+    echo "[verify] 无法恢复标准 4.19 kallsyms 表布局，KernelPatch 将无法解析 Image"; exit 1; }
+  echo "[verify] kallsyms 表布局 OK（标准 4.19 8 字节表项，KernelPatch 兼容）"
+}
+
 setup_ksu() {
-  echo "[KSU] 集成 $KSU_REPO (susfs-1.5.5)"
+  echo "[KSU] 集成 $KSU_REPO ($KSU_BUILD_DESC)"
   # 记录集成前已修改的已跟踪文件：cleanup 时只还原「集成期间新产生」的改动，
   # 不碰用户在编译前自己的未提交改动（例如刚改过的本脚本）。
   git -C "$ROOT" diff --name-only 2>/dev/null | sort > "$KSU_BASELINE" || : > "$KSU_BASELINE"
-  # susfs 的整份覆盖文件（含 include/linux/sched.h）在编译后既要清掉 susfs 内容，
+  # 整份覆盖文件（susfs 的 sched.h 等）在编译后既要清掉覆盖内容，
   # 又不能丢编译前的工作区改动。先把基线文件逐份备份，cleanup 时原样恢复。
   rm -rf "$KSU_BACKUP_DIR"
   mkdir -p "$KSU_BACKUP_DIR"
@@ -284,7 +355,7 @@ setup_ksu() {
     cp -a "$ROOT/$f" "$KSU_BACKUP_DIR/$f" || {
       echo "[KSU] 备份基线文件失败：$f"; exit 1; }
   done < "$KSU_BASELINE"
-  # 1) 沿用原构建命令：wget/curl setup.sh → --cleanup → 集成 susfs-1.5.5
+  # 1) 沿用原构建命令：wget/curl setup.sh → --cleanup → 集成 $KSU_BRANCH
   local setup_sh="$ROOT/.ksu_setup.sh"
   local setup_url="${MIRROR_PREFIX}${KSU_SETUP_URL}"
   echo "[KSU] 下载 ${setup_url}"
@@ -299,21 +370,18 @@ setup_ksu() {
   # 原命令所在的 if 块没有 set -e：干净仓库上 --cleanup 会因首个 [ -L ] 为假
   # 提前退出，这里保持同样的「失败也继续」语义
   ( cd "$ROOT" && bash "$setup_sh" --cleanup ) || true
-  ( cd "$ROOT" && bash "$setup_sh" susfs-1.5.5 ) || {
-    echo "[KSU] setup.sh 集成失败（susfs-1.5.5）"; exit 1; }
+  ( cd "$ROOT" && bash "$setup_sh" "$KSU_BRANCH" ) || {
+    echo "[KSU] setup.sh 集成失败（$KSU_BRANCH）"; exit 1; }
   rm -f "$setup_sh"
   [ -f "$ROOT/KernelSU/kernel/Kconfig" ] || { echo "[KSU] KernelSU/kernel 不完整"; exit 1; }
 
-  # 1b) 校验 versionCode 基准：fork 没有 main 分支，三个分支的 REPO_BRANCH
-  #     已分别改为 nogki / susfs-1.5.5 / susfs-1.5.7。若这里仍是 main，
-  #     `git rev-list --count main` 会失败，expr 退化成 `10000 + + 700`
-  #     = 10700，低于管理器门槛（v3.1.x 为 11071 / 12143），管理器会提示
-  #     「当前 KernelSU 版本过低」并拒绝工作。
+  # 1b) 校验 versionCode 基准与分支：fork 三个分支 REPO_BRANCH 已分别改为
+  #     nogki / susfs-1.5.5 / susfs-1.5.7，不允许回落到 main。
   local repo_branch ksu_count
   repo_branch=$(sed -n 's/^REPO_BRANCH := //p' "$ROOT/KernelSU/kernel/Makefile" | head -1)
   echo "[KSU] kernel/Makefile REPO_BRANCH = ${repo_branch}"
-  [ "$repo_branch" = "susfs-1.5.5" ] || {
-    echo "[KSU] REPO_BRANCH=\"${repo_branch}\" 不是 susfs-1.5.5（fork 没有 main 分支），拒绝编译"; exit 1; }
+  [ "$repo_branch" = "$KSU_BRANCH" ] || {
+    echo "[KSU] REPO_BRANCH=\"${repo_branch}\" 不是 ${KSU_BRANCH}，拒绝编译"; exit 1; }
   ksu_count=$(git -C "$ROOT/KernelSU" rev-list --count "$repo_branch" 2>/dev/null || echo 0)
   echo "[KSU] versionCode = 10000 + ${ksu_count} + 700 = $((10000 + ksu_count + 700))"
   [ "$ksu_count" -ge 1500 ] || {
@@ -323,19 +391,26 @@ setup_ksu() {
     sed -i "/endmenu/i\source \"drivers/kernelsu/Kconfig\"" "$ROOT/drivers/Kconfig"
   grep -q 'kernelsu/' "$ROOT/drivers/Makefile" || \
     printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$ROOT/drivers/Makefile"
-  # 3) SUSFS 内核侧补丁；记录覆盖清单以便编译后还原源码工作区
-  unzip -Z1 "$ROOT/susfs-1.5.5.zip" | grep -v '/$' > "$KSU_OVERLAY_LIST"
-  unzip -o -q "$ROOT/susfs-1.5.5.zip" -d "$ROOT"
-  # 3b) susfs 覆盖了 include/linux/sched.h，必须补回 MGLRU 字段；
-  #     否则 mm_inline.h 的 lru_gen_in_fault() 会让 mm/page_alloc.c 编译失败。
-  restore_mglru_sched_field
-  ensure_sched_isolate_decls
-  restore_softsmt_sched_field
-  # 4) 关键：覆盖 throne_tracker.c，修复「安装新应用卡死」
-  unzip -o -q "$ROOT/ksu_change.zip" -d "$ROOT"
+  # 3) 源码覆盖：仅 susfs+kpm 形态解压 susfs-1.5.5.zip；nogki 形态保持内核源码原样
+  : > "$KSU_OVERLAY_LIST"
+  if [ "$KSU_HAS_SUSFS" = "1" ]; then
+    unzip -Z1 "$ROOT/susfs-1.5.5.zip" | grep -v '/$' >> "$KSU_OVERLAY_LIST"
+    unzip -o -q "$ROOT/susfs-1.5.5.zip" -d "$ROOT"
+    # susfs 覆盖了 include/linux/sched.h，必须补回 MGLRU/SoftSMT/WALT 字段
+    restore_mglru_sched_field
+    ensure_sched_isolate_decls
+    restore_softsmt_sched_field
+  else
+    echo "[KSU] nogki 形态：略过 susfs-1.5.5.zip 解压与 sched.h python 补丁"
+  fi
+  # susfs zip 内的 kernel/kallsyms.c 会破坏 KernelPatch 兼容，统一恢复标准布局
+  restore_std_kallsyms_layout
+  # 4) 关键：用 ksu_change.zip / ksu_chang_nogik.zip 修复「安装新应用卡死」VFS 死锁
+  unzip -Z1 "$ROOT/$KSU_CHANGE_ZIP" | grep -v '/$' >> "$KSU_OVERLAY_LIST"
+  unzip -o -q "$ROOT/$KSU_CHANGE_ZIP" -d "$ROOT"
   grep -q "pkg_name_node" "$ROOT/KernelSU/kernel/throne_tracker.c" || {
-    echo "[KSU] ksu_change.zip 未生效（throne_tracker.c 仍是上游版），拒绝编译"; exit 1; }
-  echo "[KSU] throne_tracker.c 已应用 VFS 死锁修复"
+    echo "[KSU] $KSU_CHANGE_ZIP 未生效（throne_tracker.c 仍是上游版），拒绝编译"; exit 1; }
+  echo "[KSU] $KSU_CHANGE_ZIP 已应用 throne_tracker.c VFS 死锁修复"
   # 5) 旧脚本同款：去掉 KSU 对 OVERLAY_FS 的 select，避免与本机 overlayfs 冲突
   sed -i '/config KSU/,/help/{/select OVERLAY_FS/d}' "$ROOT/arch/arm64/Kconfig"
 }
@@ -377,9 +452,8 @@ cleanup_ksu() {
   fi
   rm -f "$KSU_OVERLAY_LIST" "$KSU_BASELINE" "$KSU_NOW"
   rm -rf "$KSU_BACKUP_DIR"
-  rm -rf "$ROOT/KernelSU"
-  mkdir -p "$ROOT/KernelSU"   # 保留 tarball 自带空目录；软链保持悬空但 CONFIG_KSU=n 时无害
-  ln -sfn ../KernelSU/kernel "$ROOT/drivers/kernelsu"  # setup.sh 会重建，这里保持仓库原状
+  rm -rf "$ROOT/KernelSU"     # 彻底删除，保证下一个设备/下一形态重新干净 clone
+  ln -sfn ../KernelSU/kernel "$ROOT/drivers/kernelsu"  # 保持仓库内已跟踪的软链原状
 }
 
 # ---------- 内存优化特性：配置联动 + 编译前后自检 ----------
@@ -504,14 +578,54 @@ summarize_build_log() {
 
 apply_ksu_switch() {
   if [ "$KSU" = "1" ]; then
-    scripts/config --file out/.config \
-      -e KSU \
-      -e KSU_SUSFS \
-      -e KSU_SUSFS_SUS_OVERLAYFS \
-      -e CONFIG_KSU_SUSFS_SUS_SU \
-      -e CONFIG_KPM
+    if [ "$KSU_NOGKI" = "1" ]; then
+      # nogki 形态：只启用 KSU；显式关闭 KPM，不开启任何 SUSFS 选项
+      # （nogki 分支 Kconfig 也没有 SUSFS/KPM 以外相关项，避免增加冗余代码与
+      #   olddefconfig 出现不存在的选项）
+      scripts/config --file out/.config \
+        -e KSU \
+        -d CONFIG_KPM
+    else
+      # susfs+kpm 形态
+      scripts/config --file out/.config \
+        -e KSU \
+        -e KSU_SUSFS \
+        -e KSU_SUSFS_SUS_OVERLAYFS \
+        -e CONFIG_KSU_SUSFS_SUS_SU \
+        -e CONFIG_KPM
+    fi
   else
-    scripts/config --file out/.config -d KSU
+    scripts/config --file out/.config \
+      -d KSU \
+      -d CONFIG_KPM
+  fi
+}
+
+verify_ksu_variant_config() {
+  local cfg=out/.config
+  if [ "$KSU" != "1" ]; then
+    if grep -q '^CONFIG_KSU=y' "$cfg"; then
+      echo "[verify] 无 root 版不应启用 CONFIG_KSU"; exit 1
+    fi
+    echo "[verify] 无 root 形态配置 OK：KSU/KPM/SUSFS 关闭"
+    return 0
+  fi
+  grep -qx 'CONFIG_KSU=y' "$cfg" || {
+    echo "[verify] CONFIG_KSU=y 未生效"; exit 1; }
+  if [ "$KSU_NOGKI" = "1" ]; then
+    if grep -q '^CONFIG_KPM=y' "$cfg"; then
+      echo "[verify] nogki 形态不应开启 CONFIG_KPM"; exit 1
+    fi
+    if grep -q '^CONFIG_KSU_SUSFS.*=y' "$cfg"; then
+      echo "[verify] nogki 形态不应开启任何 CONFIG_KSU_SUSFS* 选项"; exit 1
+    fi
+    echo "[verify] nogki 形态配置 OK：KSU=y, CONFIG_KPM=n, SUSFS=n"
+  else
+    grep -qx 'CONFIG_KPM=y' "$cfg" || {
+      echo "[verify] susfs+kpm 形态缺少 CONFIG_KPM=y"; exit 1; }
+    grep -qx 'CONFIG_KSU_SUSFS=y' "$cfg" || {
+      echo "[verify] susfs+kpm 形态缺少 CONFIG_KSU_SUSFS=y"; exit 1; }
+    echo "[verify] susfs+kpm 形态配置 OK：KSU=y, CONFIG_KSU_SUSFS=y, CONFIG_KPM=y"
   fi
 }
 
@@ -594,11 +708,6 @@ verify_pack() {
 }
 
 # ---------- 主流程 ----------
-if [ "$KSU" = "1" ] && [ "$PACK_ONLY" != "1" ]; then
-  setup_ksu
-  trap cleanup_ksu EXIT
-fi
-
 if [ "$PACK_ONLY" != "1" ]; then
   verify_source_markers
 fi
@@ -614,7 +723,13 @@ for DEVICE in $DEVICES; do
 
   [ -f "arch/arm64/configs/${DEVICE}_defconfig" ] || {
     echo "缺少 arch/arm64/configs/${DEVICE}_defconfig"; exit 1; }
-  echo "===== 编译 $DEVICE (KSU=$KSU) ====="
+  # 每个设备独享一次 KSU 集成/清理周期，cas 与 cmi 之间、不同形态之间
+  # 都不会有源码覆盖/配置残留污染。
+  if [ "$KSU" = "1" ]; then
+    trap cleanup_ksu EXIT
+    setup_ksu
+  fi
+  echo "===== 编译 $DEVICE (KSU=$KSU, variant=${KSU_VARIANT:-standard}) ====="
   rm -rf out/
   BUILD_LOG="$ROOT/build_${DEVICE}${OUT_SUFFIX}.log"
   : > "$BUILD_LOG"
@@ -625,12 +740,24 @@ for DEVICE in $DEVICES; do
   # 让 Kconfig 收敛后再校验，防止 oldconfig 把 choice 选回 ZMAKO
   make $MAKE_ARGS olddefconfig
   verify_memopt_config
+  verify_ksu_variant_config
   make CFLAGS="$CFLAGS" CXXFLAGS="$CFLAGS" LDFLAGS="$LDFLAGS" $MAKE_ARGS -j$(nproc) 2>&1 | tee -a "$BUILD_LOG"
   # 编译后再次校验：确认 make 没有把内存优化配置改回去
   verify_memopt_config
+  verify_ksu_variant_config
+  if [ "$KSU" = "1" ]; then
+    if [ "$KSU_NOGKI" = "1" ]; then
+      grep -q -- "-- KPM is disabled" "$BUILD_LOG" || {
+        echo "[verify] nogki 构建日志缺少 KPM disabled 标记"; exit 1; }
+    else
+      grep -q -- "-- KPM is enabled" "$BUILD_LOG" || {
+        echo "[verify] susfs+kpm 构建日志缺少 KPM enabled 标记"; exit 1; }
+    fi
+  fi
   summarize_build_log "$BUILD_LOG"
   [ -f out/arch/arm64/boot/Image ] || { echo "编译失败：未生成 Image"; exit 1; }
-  if [ "$KSU" = "1" ]; then
+  if [ "$KSU" = "1" ] && [ "$KSU_NOGKI" != "1" ]; then
+    # 仅 susfs+kpm 形态注入 KernelPatch(kpimg/SukiSU KPM)；无 kpm 形态保持原始 Image
     patch_kernel_image
   fi
   # boot.img 的 dtb 段必须与产线一致：AndroidKernel.mk:209-211 用
@@ -649,6 +776,12 @@ for DEVICE in $DEVICES; do
   cp out/System.map            "build_out/${DEVICE}${OUT_SUFFIX}/System.map"
 
   pack_device "$DEVICE"
+
+  # 该设备构建完成后立刻还原 KSU 覆盖源码，再进入下一个设备/下一次构建
+  if [ "$KSU" = "1" ]; then
+    cleanup_ksu
+    trap - EXIT
+  fi
 done
 
 echo "完成。刷机 zip 位于 $OUT_DIR/N0kernel_*_anykernel3.zip"

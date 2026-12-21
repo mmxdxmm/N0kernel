@@ -10,13 +10,17 @@ on:
       - 'kernel/**'
       - 'scripts/**'
       - 'build_n0kernel.sh'
+      - 'build_n0kernel_noroot.sh'
+      - 'build_n0kernel_susfs_kpm.sh'
+      - 'ksu_change.zip'
+      - 'susfs-1.5.5.zip'
       - 'anykernel-cas/**'
       - 'anykernel-cmi/**'
       - '.github/workflows/build-n0kernel.yml'
   workflow_dispatch:
     inputs:
       variant:
-        description: 'standard=无 KSU；sukisu-ultra=集成 SukiSU-Ultra(susfs-1.5.5) 并应用 ksu_change.zip 安装应用卡死修复；all=两者都编'
+        description: 'standard=无 root 标准版；sukisu-ultra=SukiSU-Ultra(susfs+kpm，susfs-1.5.5 分支+KernelPatch)；all=两者都编'
         required: false
         type: choice
         default: all
@@ -133,8 +137,8 @@ jobs:
           if [ "${{ inputs.local_ak3 }}" != "false" ]; then
             ARGS="$ARGS --local-ak3"
           fi
-          echo "[CI] bash build_n0kernel.sh $ARGS"
-          bash build_n0kernel.sh $ARGS 2>&1 | tee out.txt
+          echo "[CI] bash build_n0kernel_noroot.sh $ARGS"
+          bash build_n0kernel_noroot.sh $ARGS 2>&1 | tee out.txt
           [ -f out/.config ] && cp out/.config config.txt
 
       - name: Upload Artifacts
@@ -236,13 +240,13 @@ jobs:
           KERNEL_TAG: ${{ inputs.kernel_tag }}
         run: |
           set -o pipefail
-          ARGS="${{ matrix.device }} --ksu"
+          ARGS="${{ matrix.device }}"
           # push 触发时 inputs 为空 → 默认走仓库内置模板（与 workflow_dispatch 的 default: true 一致）
           if [ "${{ inputs.local_ak3 }}" != "false" ]; then
             ARGS="$ARGS --local-ak3"
           fi
-          echo "[CI] bash build_n0kernel.sh $ARGS"
-          bash build_n0kernel.sh $ARGS 2>&1 | tee out.txt
+          echo "[CI] bash build_n0kernel_susfs_kpm.sh $ARGS"
+          bash build_n0kernel_susfs_kpm.sh $ARGS 2>&1 | tee out.txt
           [ -f out/.config ] && cp out/.config config.txt
 
       - name: Upload Artifacts
