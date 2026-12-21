@@ -509,10 +509,34 @@ apply_ksu_switch() {
       -e KSU_SUSFS \
       -e KSU_SUSFS_SUS_OVERLAYFS \
       -e CONFIG_KSU_SUSFS_SUS_SU \
-      -d CONFIG_KPM
+      -e CONFIG_KPM
   else
     scripts/config --file out/.config -d KSU
   fi
+}
+
+# ---------- KernelPatch 修补 Image（--ksu 时，打包前把 kpimg 注入 Image）----------
+# 对应常见流程：
+#   cd out/arch/arm64/boot/ && wget .../v0.12.0/patch_linux && ./patch_linux
+#   mv oImage Image
+# patch_linux 内嵌 kptools + 剪裁版 kpimg，负责注入 KernelPatch 与 SukiSU KPM 接口。
+KERNELPATCH_URL="https://github.com/mmxdxmm/SukiSU_KernelPatch_patch/releases/download/v0.12.0/patch_linux"
+patch_kernel_image() {
+  local bootdir="$ROOT/out/arch/arm64/boot"
+  local patch_bin="$bootdir/patch_linux"
+  echo "[KernelPatch] 下载并执行 patch_linux（v0.12.0）修补 Image"
+  rm -f "$patch_bin" "$bootdir/oImage"
+  if ! wget -q --tries=3 --timeout=30 -O "$patch_bin" "$KERNELPATCH_URL"; then
+    echo "[KernelPatch] patch_linux 下载失败: $KERNELPATCH_URL"; exit 1
+  fi
+  chmod +x "$patch_bin"
+  ( cd "$bootdir" && ./patch_linux ) || {
+    echo "[KernelPatch] patch_linux 执行失败"; exit 1; }
+  [ -s "$bootdir/oImage" ] || {
+    echo "[KernelPatch] 未生成 oImage，Image 修补失败"; exit 1; }
+  mv -f "$bootdir/oImage" "$bootdir/Image"
+  rm -f "$patch_bin"
+  echo "[KernelPatch] Image 修补完成（已注入 kpimg / SukiSU KPM）"
 }
 
 # ---------- 打包：对应设备的 anykernel.sh + Image + dtb ----------
@@ -606,6 +630,9 @@ for DEVICE in $DEVICES; do
   verify_memopt_config
   summarize_build_log "$BUILD_LOG"
   [ -f out/arch/arm64/boot/Image ] || { echo "编译失败：未生成 Image"; exit 1; }
+  if [ "$KSU" = "1" ]; then
+    patch_kernel_image
+  fi
   # boot.img 的 dtb 段必须与产线一致：AndroidKernel.mk:209-211 用
   #   cat $(KERNEL_OUT)/arch/arm64/boot/dts/vendor/qcom/*.dtb > dtb.img
   # 即「vendor/qcom 下的 *.dtb，按 glob 字典序拼接」。
