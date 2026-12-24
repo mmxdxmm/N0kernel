@@ -68,6 +68,9 @@
 #include <uapi/linux/android/binder.h>
 #include <asm/cacheflush.h>
 #include "binder_internal.h"
+#ifdef CONFIG_ZRAM_PAMS
+#include <linux/zram_pams.h>
+#endif
 #include "binder_trace.h"
 static HLIST_HEAD(binder_deferred_list);
 static DEFINE_MUTEX(binder_deferred_lock);
@@ -2569,6 +2572,12 @@ static int binder_proc_transaction(struct binder_transaction *t,
 	proc->outstanding_txns++;
 	binder_inner_proc_unlock(proc);
 	binder_node_unlock(node);
+#ifdef CONFIG_ZRAM_PAMS
+	/* PAMS F2: binder txn queued & locks released above; target proc still holds
+	 * its own ref here (never sleep, only atomic + trylock + irq_work). */
+	if (proc->tsk)
+		pams_binder_hook(proc->tsk);
+#endif
 
 	/*
 	 * To reduce potential contention, free the outdated transaction and

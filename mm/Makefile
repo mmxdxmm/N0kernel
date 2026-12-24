@@ -112,3 +112,5 @@ obj-$(CONFIG_HMM) += hmm.o
 obj-$(CONFIG_MEMFD_CREATE) += memfd.o
 
 CFLAGS_kmemleak.o += -DCONFIG_DEBUG_FS
+
+obj-$(CONFIG_ZRAM_PAMS)	+= zram_pams.o
