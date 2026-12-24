@@ -100,12 +100,12 @@ jobs:
             ③ SukiSU-Ultra 无 susfs/kpm 版（nogki）：`N0kernel_cmi_sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
 
             更新内容：
-            - zram 移植主线 compressed writeback：压缩对象直接回写后备块设备，读回按需解压，`/sys/block/zramX/compressed_writeback` 默认开启（1）；KernelPatch 修补链路同步修复。
-            - 恢复标准 Linux 4.19 kallsyms 表布局（8 字节 `kallsyms_num_syms`/`kallsyms_markers`），修复 `patch_linux` 无法解析/修补本内核镜像的问题。
+            - 集成 PAMS v5（进程感知内存冷迁移与异步预取）：`CONFIG_ZRAM_PAMS=y` 与 `CONFIG_ZRAM_PAMS_PREFETCH=y` 默认开启（`depends on SWAP`），cmi/cas 自动生效；运行时控制与统计位于 `/sys/kernel/mm/pams/`。
+            - PAMS v5 修复：S4 换出前清理页表 young 与页 referenced 标记，并拆分 `s4_kept_ref_pages` 统计；预取任务在休眠前先执行 F5 快速过滤，新增 `pf_f5_fast_drop`；S5 补齐 S7 换出门控（保留 zram 超限急救豁免）。
+            - PAMS 安全策略：不解除映射（S3 仅用原生 `ptep_test_and_clear_young()`，S4 释放 `mmap_sem` 后走原生 `reclaim_pages()`，预取走原生 `read_swap_cache_async()`）；保留 90 秒开机保护期（`boot_grace_ms=90000`）、冻结进程换出默认开启（`swap_frozen_enabled=1`）、`min_oom_score_adj=101`。
             - susfs+kpm 版：使用 SukiSU-Ultra susfs-1.5.5 分支，集成 `susfs-1.5.5.zip` 与 `ksu_change.zip`，启用 `CONFIG_KPM`，并在打包前自动执行 `patch_linux` v0.12.0 修补 Image。
-            - 无 susfs/kpm 版：改用 SukiSU-Ultra `nogki` 分支，不解压 susfs 包；用 `ksu_chang_nogik.zip` 修复 `throne_tracker.c` 的 VFS 死锁（安装新应用卡死）；显式关闭 `CONFIG_KPM` 与 SUSFS 选项，不注入 KernelPatch。
+            - 无 susfs/kpm 版（nogki）：使用 SukiSU-Ultra `nogki` 分支，不解压 susfs 包；用 `ksu_chang_nogik.zip` 修复 `throne_tracker.c` 的 VFS 死锁；显式关闭 `CONFIG_KPM` 与 SUSFS 选项，不注入 KernelPatch。
             - cas/cmi 与三种形态均采用独立的源码覆盖/还原周期、独立构建目录与独立命名，避免交叉污染。
-            - `susfs-1.5.5.zip` 已预先重打包固化 `sched.h` 字段与标准 4.19 kallsyms 布局，编译期不再运行 Python 补丁脚本。
           files: |
             dist/N0kernel_cmi_*_anykernel3.zip
           fail_on_unmatched_files: true
