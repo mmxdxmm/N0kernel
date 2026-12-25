@@ -880,6 +880,26 @@ config LRU_GEN_STATS
 	  This option has a per-memcg and per-node memory overhead.
 # }
 
+config ZRAM_PAMS
+	bool "Process-Aware Memory Storage (cold migration & async prefetch)"
+	depends on SWAP
+	default y
+	help
+	  Process-Aware Memory Storage (PAMS): process-aware coldness sampling,
+	  safe LRU demotion, active cold-page migration via native reclaim_pages,
+	  zram IDLE marking with merged-bio writeback, takeover of zram writeback
+	  bulk commands (writeback_store hook), and native swap-cache prefetching.
+	  Enabled by default when SWAP=y for both cmi and cas. Only depends on SWAP.
+	  Never removes mapped PTEs and includes a boot grace window before IO.
+
+config ZRAM_PAMS_PREFETCH
+	bool "Enable wakeup/Binder prefetch hooks in PAMS (compile-time switch)"
+	depends on ZRAM_PAMS
+	default y
+	help
+	  When disabled, all prefetch logic and scheduler/Binder hooks are compiled
+	  out completely with zero runtime overhead. Default enabled.
+
 endmenu
 
 config FORCE_ALLOC_FROM_DMA_ZONE

@@ -6,6 +6,9 @@
  *  Copyright (C) 1991-2002  Linus Torvalds
  */
 #include "sched.h"
+#ifdef CONFIG_ZRAM_PAMS
+#include <linux/zram_pams.h>
+#endif
 #include "softsmt.h"
 
 #include <linux/nospec.h>
@@ -3181,6 +3184,10 @@ out:
 			cpufreq_update_util(cpu_rq(cpu), SCHED_CPUFREQ_PL);
 		raw_spin_unlock_irqrestore(&cpu_rq(cpu)->lock, flags);
 	}
+#endif
+#ifdef CONFIG_ZRAM_PAMS
+	/* PAMS S6/F1: runs strictly after pi_lock release and preempt_enable(). */
+	pams_ttwu_hook(p);
 #endif
 	return success;
 }

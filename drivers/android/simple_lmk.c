@@ -14,6 +14,9 @@
 #include <linux/sched/mm.h>
 #include <linux/sort.h>
 #include <linux/vmpressure.h>
+#include <linux/swap.h>
+#include <linux/mmzone.h>
+#include <linux/simple_lmk.h>
 #include <uapi/linux/sched/types.h>
 
 /* The minimum number of pages to free per reclaim */
@@ -43,6 +46,60 @@ static atomic_t needs_reclaim = ATOMIC_INIT(0);
 static atomic_t needs_reap = ATOMIC_INIT(0);
 static atomic_t nr_killed = ATOMIC_INIT(0);
 
+/*
+ * PAMS repair C: MemAvailable-based guard against simple_lmk's false kills.
+ *
+ * The reclaim thread only sees "vmpressure >= 98", which is a ratio of scanned
+ * to reclaimed pages, NOT a measure of how much memory is actually left. A
+ * short IO or swap burst can drive that ratio to 98 while several GB of memory
+ * are still available, and the original code would then kill a batch of
+ * background apps for nothing.
+ *
+ * Three bands, using MemAvailable (si_mem_available()) in megabytes:
+ *
+ *   avail >= protect_mb          : fully protected, kill nobody.
+ *   emergency_mb <= avail < protect_mb
+ *                                : restricted, only pure-cache background
+ *                                  processes (oom_score_adj >= 900) may be
+ *                                  killed, one at a time, and the kill loop
+ *                                  stops as soon as availability recovers.
+ *   avail < emergency_mb         : genuine memory crisis, run the original
+ *                                  scan_and_kill() logic unchanged.
+ *
+ * Both thresholds are runtime parameters so the three bands can be exercised
+ * on a healthy device without actually starving it. The guard runs in the
+ * SCHED_RR reclaim thread, so it only uses plain atomic reads and
+ * si_mem_available() (no locks, no sleeping, no allocation).
+ */
+static int lmk_protect_mb = 768;
+static int lmk_emergency_mb = 384;
+
+static inline unsigned long simple_lmk_avail_mb(void)
+{
+	long pages = si_mem_available();
+
+	if (pages <= 0)
+		return 0;
+	return (unsigned long)pages >> (20 - PAGE_SHIFT);
+}
+
+/* 0 = fully protected, 1 = restricted (adj >= 900 only), 2 = emergency. */
+static int simple_lmk_band(void)
+{
+	unsigned long avail_mb = simple_lmk_avail_mb();
+	int protect = READ_ONCE(lmk_protect_mb);
+	int emergency = READ_ONCE(lmk_emergency_mb);
+
+	if (avail_mb >= (unsigned long)protect)
+		return 0;
+	if (avail_mb < (unsigned long)emergency)
+		return 2;
+	return 1;
+}
+
+#define SIMPLE_LMK_RESTRICTED_ADJ	900
+
+
 static int victim_cmp(const void *lhs_ptr, const void *rhs_ptr)
 {
 	const struct victim_info *lhs = (typeof(lhs))lhs_ptr;
@@ -59,18 +116,24 @@ static void victim_swap(void *lhs_ptr, void *rhs_ptr, int size)
 	swap(*lhs, *rhs);
 }
 
+/*
+ * PAMS repair C: victim size uses MM_ANONPAGES (real private anonymous pages).
+ * get_total_mm_pages() sums every mm counter, which includes shared libraries
+ * and reclaimable file mappings; using that number over-estimates what
+ * killing the process actually frees and makes the killer pick big processes
+ * whose death frees far less than expected.
+ */
 static unsigned long get_total_mm_pages(struct mm_struct *mm)
 {
-	unsigned long pages = 0;
-	int i;
-
-	for (i = 0; i < NR_MM_COUNTERS; i++)
-		pages += get_mm_counter(mm, i);
-
-	return pages;
+	return (unsigned long)get_mm_counter(mm, MM_ANONPAGES);
 }
 
-static unsigned long find_victims(int *vindex)
+/*
+ * PAMS repair C: `adj_floor` restricts victim selection to processes with
+ * oom_score_adj >= adj_floor. Pass 0 for the original unrestricted behaviour
+ * (emergency band).
+ */
+static unsigned long find_victims(int *vindex, short adj_floor)
 {
 	short i, min_adj = SHRT_MAX, max_adj = 0;
 	unsigned long pages_found = 0;
@@ -94,6 +157,10 @@ static unsigned long find_victims(int *vindex)
 		if (adj < 0 ||
 		    sig->flags & (SIGNAL_GROUP_EXIT | SIGNAL_GROUP_COREDUMP) ||
 		    (thread_group_empty(tsk) && tsk->flags & PF_EXITING))
+			continue;
+		/* PAMS repair C: in the restricted band only pure-cache
+		 * background processes may be considered. */
+		if (adj < adj_floor)
 			continue;
 
 		/* Store the task in a linked-list bucket based on its adj */
@@ -203,6 +270,26 @@ static void scan_and_kill(void)
 {
 	int i, nr_to_kill, nr_found = 0;
 	unsigned long pages_found;
+	int band = simple_lmk_band();
+	short adj_floor = 0;
+
+	/*
+	 * PAMS repair C: MemAvailable guard.
+	 *
+	 * band 0 (fully protected): nothing to do at all. The vmpressure signal
+	 *   was only an efficiency ratio, real memory is fine.
+	 * band 1 (restricted): only pure-cache background processes may die,
+	 *   killed one at a time with an availability re-check between kills.
+	 * band 2 (emergency): the original logic runs completely unchanged, so
+	 *   a real memory crisis can never be blocked by the guard.
+	 */
+	if (band == 0) {
+		pr_info_ratelimited("pams: skip reclaim, MemAvailable %lu MB >= %d MB\n",
+				    simple_lmk_avail_mb(), READ_ONCE(lmk_protect_mb));
+		return;
+	}
+	if (band == 1)
+		adj_floor = SIMPLE_LMK_RESTRICTED_ADJ;
 
 	/*
 	 * Reset nr_victims so the reaper thread and simple_lmk_mm_freed() are
@@ -213,14 +300,24 @@ static void scan_and_kill(void)
 	write_unlock(&mm_free_lock);
 
 	/* Populate the victims array with tasks sorted by adj and then size */
-	pages_found = find_victims(&nr_found);
+	pages_found = find_victims(&nr_found, adj_floor);
 	if (unlikely(!nr_found)) {
 		pr_err_ratelimited("No processes available to kill!\n");
 		return;
 	}
 
-	/* Minimize the number of victims if we found more pages than needed */
-	if (pages_found > MIN_FREE_PAGES) {
+	/* PAMS repair C: restricted band kills only one victim at a time and
+	 * re-checks MemAvailable right after, so a short pressure spike can never
+	 * cascade into a batch kill. Emergency band keeps the original sizing. */
+	if (band == 1) {
+		/* release every reference except the first (best) candidate */
+		if (nr_found > 1) {
+			for (i = 1; i < nr_found; i++)
+				task_unlock(victims[i].tsk);
+		}
+		nr_to_kill = 1;
+	} else if (pages_found > MIN_FREE_PAGES) {
+		/* Minimize the number of victims if we found more pages than needed */
 		/* First round of processing to weed out unneeded victims */
 		nr_to_kill = process_victims(nr_found);
 
@@ -460,6 +557,14 @@ static int simple_lmk_vmpressure_cb(struct notifier_block *nb,
 				    unsigned long pressure, void *data)
 {
 	if (pressure >= 98) {
+		/*
+		 * PAMS repair C: vmpressure is a scan/reclaim efficiency ratio,
+		 * not a measure of free memory. When MemAvailable is still above
+		 * the protect line, do not even wake the reclaim thread: there
+		 * is nothing to reclaim and killing would be wasted.
+		 */
+		if (simple_lmk_band() == 0)
+			return NOTIFY_OK;
 		atomic_set(&needs_reclaim, 1);
 		smp_mb__after_atomic();
 		if (waitqueue_active(&oom_waitq))
@@ -501,3 +606,59 @@ static const struct kernel_param_ops simple_lmk_init_ops = {
 #undef MODULE_PARAM_PREFIX
 #define MODULE_PARAM_PREFIX "lowmemorykiller."
 module_param_cb(minfree, &simple_lmk_init_ops, NULL, 0200);
+
+/*
+ * PAMS repair C: tunable guard thresholds (MB of MemAvailable).
+ * 0 < lmk_emergency_mb < lmk_protect_mb must hold. The setter clamps or
+ * rejects invalid input so the three-band logic can never be inverted.
+ */
+static int simple_lmk_protect_set(const char *val, const struct kernel_param *kp)
+{
+	int n, ret = kstrtoint(val, 0, &n);
+
+	if (ret)
+		return ret;
+	if (n <= 0 || n > (int)(totalram_pages >> (20 - PAGE_SHIFT)))
+		return -EINVAL;
+	if (READ_ONCE(lmk_emergency_mb) >= n)
+		return -EINVAL;
+	WRITE_ONCE(lmk_protect_mb, n);
+	return 0;
+}
+
+static int simple_lmk_emergency_set(const char *val, const struct kernel_param *kp)
+{
+	int n, ret = kstrtoint(val, 0, &n);
+
+	if (ret)
+		return ret;
+	if (n <= 0 || n >= READ_ONCE(lmk_protect_mb))
+		return -EINVAL;
+	if (n > (int)(totalram_pages >> (20 - PAGE_SHIFT)))
+		return -EINVAL;
+	WRITE_ONCE(lmk_emergency_mb, n);
+	return 0;
+}
+
+static int simple_lmk_protect_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(lmk_protect_mb));
+}
+
+static int simple_lmk_emergency_get(char *buf, const struct kernel_param *kp)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", READ_ONCE(lmk_emergency_mb));
+}
+
+static const struct kernel_param_ops simple_lmk_protect_ops = {
+	.set = simple_lmk_protect_set,
+	.get = simple_lmk_protect_get,
+};
+
+static const struct kernel_param_ops simple_lmk_emergency_ops = {
+	.set = simple_lmk_emergency_set,
+	.get = simple_lmk_emergency_get,
+};
+
+module_param_cb(lmk_protect_mb, &simple_lmk_protect_ops, &lmk_protect_mb, 0644);
+module_param_cb(lmk_emergency_mb, &simple_lmk_emergency_ops, &lmk_emergency_mb, 0644);

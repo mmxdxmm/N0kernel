@@ -26,6 +26,9 @@
 #include <linux/uio.h>
 #include <linux/sched/task.h>
 #include <asm/pgtable.h>
+#ifdef CONFIG_ZRAM_PAMS
+#include <linux/zram_pams.h>
+#endif
 
 static struct bio *get_swap_bio(gfp_t gfp_flags,
 				struct page *page, bio_end_io_t end_io)
@@ -116,6 +119,21 @@ static void swap_slot_free_notify(struct page *page)
 
 		offset = swp_offset(entry);
 
+		/*
+		 * PAMS repair A: when this slot is a clean ZRAM_WB flash copy,
+		 * keep the base instead of freeing it and re-dirtying the page.
+		 * The page stays in swap cache as a CLEAN page, so a later
+		 * reclaim of it skips pageout() and writes nothing to flash,
+		 * while the flash copy remains valid and reusable.
+		 *
+		 * Runs in softirq context (end_swap_bio_read) or process
+		 * context (swap_readpage fast path): the probe is strictly
+		 * non-sleeping by contract.
+		 */
+#ifdef CONFIG_ZRAM_PAMS
+		if (pams_zram_wb_slot_keep_base(sis, offset))
+			return;
+#endif
 		SetPageDirty(page);
 		disk->fops->swap_slot_free_notify(sis->bdev,
 				offset);
