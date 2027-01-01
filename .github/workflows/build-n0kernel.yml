@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       variant:
-        description: 'standard=无 root 标准版；sukisu-ultra=SukiSU-Ultra(susfs+kpm，产物名带 (kpm))；all=两者都编'
+        description: 'standard=无 root 标准版；sukisu-ultra=SukiSU-Ultra(susfs+kpm，产物名带 kpm-)；all=两者都编'
         required: false
         type: choice
         default: all
@@ -239,8 +239,8 @@ jobs:
           grep -q '^CONFIG_ZRAM_BACKEND_ZMAKO=y' arch/arm64/configs/cas_defconfig
           grep -q '^CONFIG_FRAME_WARN=0' arch/arm64/configs/cas_defconfig
           test "$(grep -c '^CONFIG_STATIC_USERMODEHELPER=y' arch/arm64/configs/cas_defconfig)" = "0"
-          # susfs+kpm 形态的 (kpm) 命名护栏
-          grep -q -- '_(kpm)sukisu-ultra-v3.2.0' build_n0kernel.sh
+          # susfs+kpm 形态的 kpm- 命名护栏
+          grep -q -- '_kpm-sukisu-ultra-v3.2.0' build_n0kernel.sh
           grep -q -- '-- KPM is enabled' build_n0kernel.sh
           echo "[CI] 源码标记校验通过：原版 lz4 1.10.0 + NEON + MGLRU + KSM/UKSM 关闭 + 双设备联动 + cas 电源栈 + dtb/注入护栏"
 

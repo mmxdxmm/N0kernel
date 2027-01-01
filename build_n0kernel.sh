@@ -63,7 +63,7 @@ usage() {
                产物命名 N0kernel_<dev>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
   --ksu        SukiSU-Ultra (susfs+kpm)：拉取 susfs-1.5.5 分支 + susfs-1.5.5.zip +
                ksu_change.zip，开启 CONFIG_KPM，打包前执行 patch_linux 修补 Image；
-               产物命名 N0kernel_<dev>_(kpm)sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
+               产物命名 N0kernel_<dev>_kpm-sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
   --pack-only  仅用 build_out/ 下已有 Image+dtb 打包刷机 zip（不编译）
   --local-ak3  跳过 AnyKernel3 clone，直接用仓库内置 anykernel-$DEVICE/ 模板
   -h/--help    显示本帮助
@@ -106,12 +106,12 @@ esac
 # 三种形态产物独立命名/独立目录，绝不互相覆盖：
 #   无 root:     N0kernel_<dev>_<tag>_anykernel3.zip
 #   susfs 无 kpm: N0kernel_<dev>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
-#   susfs+kpm:   N0kernel_<dev>_(kpm)sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
+#   susfs+kpm:   N0kernel_<dev>_kpm-sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
 OUT_SUFFIX=""
 KSU_VARIANT=""
 if [ "$KSU" = "1" ]; then
   if [ "$KSU_ENABLE_KPM" = "1" ]; then
-    OUT_SUFFIX="_(kpm)sukisu-ultra-v3.2.0"
+    OUT_SUFFIX="_kpm-sukisu-ultra-v3.2.0"
     KSU_VARIANT="sukisu-ultra-susfskpm"
   else
     OUT_SUFFIX="_sukisu-ultra-v3.2.0"

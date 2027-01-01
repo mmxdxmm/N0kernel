@@ -62,7 +62,7 @@ jobs:
           grep -q -- '--ksu-susfs' build_n0kernel.sh
           grep -q -- '-d CONFIG_KPM' build_n0kernel.sh
           grep -q -- '_sukisu-ultra-v3.2.0' build_n0kernel.sh
-          grep -q -- '_(kpm)sukisu-ultra-v3.2.0' build_n0kernel.sh
+          grep -q -- '_kpm-sukisu-ultra-v3.2.0' build_n0kernel.sh
           unzip -l ksu_change.zip | grep -q 'KernelSU/kernel/throne_tracker.c'
           grep -q 'pkg_name_node' <(unzip -p ksu_change.zip KernelSU/kernel/throne_tracker.c)
 
@@ -100,13 +100,6 @@ jobs:
           tag_name: ${{ github.ref_name }}
           body: |
             弃用无susfs版，会导致root泄露，银行软件打不了。
-
-            cmi（Xiaomi Mi 10 Pro）三个版本：
-            ① 无 root 标准版：`N0kernel_cmi_${{ github.ref_name }}_anykernel3.zip`
-            ② SukiSU-Ultra susfs 版（无 KPM）：`N0kernel_cmi_sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
-            ③ SukiSU-Ultra susfs+kpm 版：`N0kernel_cmi_(kpm)sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
-
-            注：GitHub Release 上传会自动把资产名中的 `()` 转义为 `.`，实际下载文件名为 `N0kernel_cmi_.kpm.sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`。
           files: |
             dist/N0kernel_cmi_*_anykernel3.zip
           fail_on_unmatched_files: true
@@ -117,19 +110,23 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          # GitHub 将资产名中的括号转义为点；清理改名前遗留的旧资产
-          # （同名 tag/Release 覆盖，不新增标签）
+          # 同名 tag/Release 覆盖，不新增标签；仅保留本次三个产物
           python3 - <<'PY'
           import json, os, urllib.request
           repo = os.environ['GITHUB_REPOSITORY']
           tag = os.environ['RELEASE_TAG']
+          keep = {
+              f'N0kernel_cmi_{tag}_anykernel3.zip',
+              f'N0kernel_cmi_sukisu-ultra-v3.2.0_{tag}_anykernel3.zip',
+              f'N0kernel_cmi_kpm-sukisu-ultra-v3.2.0_{tag}_anykernel3.zip',
+          }
           hdr = {'Authorization': f"Bearer {os.environ['GH_TOKEN']}",
                  'Accept': 'application/vnd.github+json', 'User-Agent': 'n0kernel-release'}
           url = f'https://api.github.com/repos/{repo}/releases/tags/{tag}'
           with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=30) as r:
               assets = json.load(r).get('assets', [])
           for a in assets:
-              if 'susfs+kpm' in a['name']:
+              if a['name'] not in keep:
                   req = urllib.request.Request(a['url'], method='DELETE', headers=hdr)
                   with urllib.request.urlopen(req, timeout=30) as r:
                       print(f'DELETED deprecated asset: {a["name"]} ({r.status})')
