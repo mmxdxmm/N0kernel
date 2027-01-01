@@ -105,6 +105,8 @@ jobs:
             ① 无 root 标准版：`N0kernel_cmi_${{ github.ref_name }}_anykernel3.zip`
             ② SukiSU-Ultra susfs 版（无 KPM）：`N0kernel_cmi_sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
             ③ SukiSU-Ultra susfs+kpm 版：`N0kernel_cmi_(kpm)sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
+
+            注：GitHub Release 上传会自动把资产名中的 `()` 转义为 `.`，实际下载文件名为 `N0kernel_cmi_.kpm.sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`。
           files: |
             dist/N0kernel_cmi_*_anykernel3.zip
           fail_on_unmatched_files: true
@@ -113,6 +115,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # 清理改名前遗留的旧资产（同名 tag/Release 覆盖，不新增标签）
+          # GitHub 将括号转义为点；清理改名前遗留的旧资产（同名 tag/Release 覆盖，不新增标签）
           gh release delete-asset "${{ github.ref_name }}" \
-            "N0kernel_cmi_(susfs+kpm)sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip" -y || true
+            "N0kernel_cmi_.susfs+kpm.sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip" -y || true
