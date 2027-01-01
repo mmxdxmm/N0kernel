@@ -114,7 +114,23 @@ jobs:
       - name: Remove deprecated assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          # GitHub 将括号转义为点；清理改名前遗留的旧资产（同名 tag/Release 覆盖，不新增标签）
-          gh release delete-asset "${{ github.ref_name }}" \
-            "N0kernel_cmi_.susfs+kpm.sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip" -y || true
+          # GitHub 将资产名中的括号转义为点；清理改名前遗留的旧资产
+          # （同名 tag/Release 覆盖，不新增标签）
+          python3 - <<'PY'
+          import json, os, urllib.request
+          repo = os.environ['GITHUB_REPOSITORY']
+          tag = os.environ['RELEASE_TAG']
+          hdr = {'Authorization': f"Bearer {os.environ['GH_TOKEN']}",
+                 'Accept': 'application/vnd.github+json', 'User-Agent': 'n0kernel-release'}
+          url = f'https://api.github.com/repos/{repo}/releases/tags/{tag}'
+          with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=30) as r:
+              assets = json.load(r).get('assets', [])
+          for a in assets:
+              if 'susfs+kpm' in a['name']:
+                  req = urllib.request.Request(a['url'], method='DELETE', headers=hdr)
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      print(f'DELETED deprecated asset: {a["name"]} ({r.status})')
+          PY
