@@ -1,0 +1,123 @@
+name: Build N0kernel sukisu-ultra-susfs (cas / cmi)
+
+on:
+  push:
+    branches: [ staging ]
+    paths:
+      - 'arch/arm64/**'
+      - 'drivers/**'
+      - 'include/**'
+      - 'kernel/**'
+      - 'scripts/**'
+      - 'build_n0kernel.sh'
+      - 'build_n0kernel_susfs.sh'
+      - 'ksu_change.zip'
+      - 'susfs-1.5.5.zip'
+      - 'anykernel-cas/**'
+      - 'anykernel-cmi/**'
+      - '.github/workflows/build-n0kernel-susfs.yml'
+  workflow_dispatch:
+    inputs:
+      local_ak3:
+        description: '跳过 AnyKernel3 clone，直接用仓库内置 anykernel-<device>/ 模板（默认开启）'
+        required: false
+        type: boolean
+        default: true
+      kernel_tag:
+        description: '刷机 zip 名中的版本串；留空 = 编译当天日期 YYYYMMDD（如 20270101）'
+        required: false
+        type: string
+        default: ''
+
+# 第二种形态：SukiSU-Ultra SUSFS 版（无 KPM）
+# - 使用 susfs-1.5.5 分支 + susfs-1.5.5.zip + ksu_change.zip，SUSFS 隐藏编译进内核，
+#   开机自动生效，无需额外刷入控制 SUSFS 的模块
+# - 显式关闭 CONFIG_KPM（不编译 kpm/ 对象、不 select KALLSYMS_ALL），
+#   不执行 patch_linux，避免无用代码增大内核体积
+# - 产物：N0kernel_<device>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
+jobs:
+  sukisu-ultra-susfs:
+    name: sukisu-ultra-susfs / ${{ matrix.device }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [cas, cmi]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Update and Install Dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y build-essential git curl wget bison flex zip unzip bc cpio \
+            libssl-dev libelf-dev libncurses-dev ccache lz4 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            u-boot-tools xz-utils zlib1g-dev zstd libzstd-dev python3 python3-yaml \
+            device-tree-compiler
+
+      - name: Verify susfs (no kpm) variant sources (${{ matrix.device }})
+        run: |
+          set -e
+          python3 -c "import yaml; d=yaml.safe_load(open('.github/workflows/build-n0kernel-susfs.yml')); assert 'sukisu-ultra-susfs' in d['jobs']"
+          grep -q 'config ZRAM_ASYNC_GC' drivers/block/zram/Kconfig
+          grep -q 'zram_gc_work' drivers/block/zram/zram_drv.c
+          grep -q 'compressed_writeback' drivers/block/zram/zram_drv.c
+          grep -q 'config LRU_GEN' mm/Kconfig
+          grep -q 'lru_gen_age_node' mm/vmscan.c
+          grep -q 'in_lru_fault' include/linux/sched.h
+          grep -qE 'LZ4_VERSION_MINOR[[:space:]]+10' lib/lz4/lz4.h
+          grep -q 'lz4accel.o' lib/lz4/Makefile
+          grep -q '^CONFIG_LRU_GEN=y' arch/arm64/configs/${{ matrix.device }}_defconfig
+          grep -q '^# CONFIG_KSM is not set' arch/arm64/configs/${{ matrix.device }}_defconfig
+          grep -q 'config SOFTSMT' init/Kconfig
+          grep -q '^CONFIG_SOFTSMT=y' arch/arm64/configs/${{ matrix.device }}_defconfig
+          grep -q 'softsmt_sibling' include/linux/sched.h
+          # KernelPatch 兼容的标准 4.19 8 字节 kallsyms 表布局
+          grep -q 'extern const unsigned long kallsyms_num_syms' kernel/kallsyms.c
+          grep -q 'extern const unsigned long kallsyms_markers' kernel/kallsyms.c
+          grep -q 'PTR.*table_cnt' scripts/kallsyms.c
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'softsmt_sibling'
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'in_lru_fault'
+          unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'sched_isolate_count'
+          unzip -p susfs-1.5.5.zip kernel/kallsyms.c | grep -q 'extern const unsigned long kallsyms_markers'
+          unzip -p susfs-1.5.5.zip kernel/kallsyms.c | grep -q 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS'
+          # susfs 无 kpm 形态开关：显式禁用 KPM，启用 SUSFS，不注入 KernelPatch
+          grep -q -- '--ksu-susfs' build_n0kernel.sh
+          grep -q -- '-d CONFIG_KPM' build_n0kernel.sh
+          grep -q -- '-- KPM is disabled' build_n0kernel.sh
+          grep -q 'CONFIG_KSU_SUSFS=y' build_n0kernel.sh
+          grep -q 'verify_susfs_sched_fields' build_n0kernel.sh
+          grep -q 'verify_std_kallsyms_layout' build_n0kernel.sh
+          grep -q 'vendor/qcom/\*.dtb' build_n0kernel.sh
+          grep -q 'verify_pack' build_n0kernel.sh
+          test -f build_n0kernel_susfs.sh
+          test -f ksu_change.zip
+          test -f susfs-1.5.5.zip
+          unzip -l ksu_change.zip | grep -q 'KernelSU/kernel/throne_tracker.c'
+          grep -q 'pkg_name_node' <(unzip -p ksu_change.zip KernelSU/kernel/throne_tracker.c)
+          echo "[CI] susfs (no kpm) 源码标记校验通过"
+
+      - name: Build Kernel (${{ matrix.device }} / sukisu-ultra-susfs)
+        env:
+          KERNEL_TAG: ${{ inputs.kernel_tag }}
+        run: |
+          set -o pipefail
+          ARGS="${{ matrix.device }}"
+          if [ "${{ inputs.local_ak3 }}" != "false" ]; then
+            ARGS="$ARGS --local-ak3"
+          fi
+          echo "[CI] bash build_n0kernel_susfs.sh $ARGS"
+          bash build_n0kernel_susfs.sh $ARGS 2>&1 | tee out.txt
+          [ -f out/.config ] && cp out/.config config.txt
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-output-${{ matrix.device }}-sukisu-ultra-susfs
+          path: |
+            out.txt
+            N0kernel_*
+            config.txt
+          if-no-files-found: error

@@ -1,4 +1,4 @@
-name: Release cmi kernel (noroot / susfs+kpm / nogki)
+name: Release cmi kernel (noroot / susfs / susfs+kpm)
 
 on:
   push:
@@ -18,10 +18,10 @@ jobs:
         include:
           - slug: noroot
             script: build_n0kernel_noroot.sh
+          - slug: susfs
+            script: build_n0kernel_susfs.sh
           - slug: susfskpm
             script: build_n0kernel_susfs_kpm.sh
-          - slug: nogki
-            script: build_n0kernel_nogki.sh
 
     steps:
       - name: Checkout repository
@@ -51,15 +51,20 @@ jobs:
           unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'in_lru_fault'
           unzip -p susfs-1.5.5.zip include/linux/sched.h | grep -q 'sched_isolate_count'
           unzip -p susfs-1.5.5.zip kernel/kallsyms.c | grep -q 'extern const unsigned long kallsyms_markers'
-          grep -q 'KSU_NOGKI' build_n0kernel.sh
-          grep -q 'ksu_chang_nogik.zip' build_n0kernel.sh
+          unzip -p susfs-1.5.5.zip kernel/kallsyms.c | grep -q 'CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS'
+          # 三种形态入口与命名护栏（已弃用无 SUSFS 的 nogki 形态）
           test -f ksu_change.zip
-          test -f ksu_chang_nogik.zip
-          unzip -l ksu_chang_nogik.zip | grep -q 'KernelSU/kernel/throne_tracker.c'
-          grep -q 'pkg_name_node' <(unzip -p ksu_chang_nogik.zip KernelSU/kernel/throne_tracker.c)
           test -f build_n0kernel_noroot.sh
+          test -f build_n0kernel_susfs.sh
           test -f build_n0kernel_susfs_kpm.sh
-          test -f build_n0kernel_nogki.sh
+          test ! -f build_n0kernel_nogki.sh
+          test ! -f ksu_chang_nogik.zip
+          grep -q -- '--ksu-susfs' build_n0kernel.sh
+          grep -q -- '-d CONFIG_KPM' build_n0kernel.sh
+          grep -q -- '_sukisu-ultra-v3.2.0' build_n0kernel.sh
+          grep -q -- '_(kpm)sukisu-ultra-v3.2.0' build_n0kernel.sh
+          unzip -l ksu_change.zip | grep -q 'KernelSU/kernel/throne_tracker.c'
+          grep -q 'pkg_name_node' <(unzip -p ksu_change.zip KernelSU/kernel/throne_tracker.c)
 
       - name: Build cmi (${{ matrix.slug }})
         env:
@@ -94,21 +99,20 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           body: |
+            弃用无susfs版，会导致root泄露，银行软件打不了。
+
             cmi（Xiaomi Mi 10 Pro）三个版本：
             ① 无 root 标准版：`N0kernel_cmi_${{ github.ref_name }}_anykernel3.zip`
-            ② SukiSU-Ultra susfs+kpm 版：`N0kernel_cmi_(susfs+kpm)sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
-            ③ SukiSU-Ultra 无 susfs/kpm 版（nogki）：`N0kernel_cmi_sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
-
-            更新内容（PAMS v7.2 + EXTRA B/C）：
-            - PAMS v7.2 默认启用：`CONFIG_ZRAM_PAMS=y`、`CONFIG_ZRAM_PAMS_PREFETCH=y`（`depends on SWAP`），cmi/cas 自动生效；控制与统计位于 `/sys/kernel/mm/pams/`，启动日志标识 `PAMS v7.2: initialized`。
-            - 闪存底本与自动迁移：保留干净闪存底本（`keep_wb_clean_base=1`），水位门控 `target_avail_mb=1536`、`zram_ram_cap_mb=256`；自动回写默认开启（`auto_writeback_enable=1`）并带 `auto_wb_cool_ms=60000` 冷却队列；接管 `writeback_store`（`writeback_hook_enable=1`），精确支持 `idle`/`huge`/`huge_idle`/`incompressible` 语义。
-            - v7.2 关键修复：修复进程 CPU 时间统计恒为 0（改用 `sig->sum_sched_runtime` + 存活线程 `se.sum_exec_runtime`）；S3/S4/S5/PF 各自独立 `pte_hole` 回调并按 `last_addr` 推进游标，根治页表遍历空转；S5 仅统计新转 IDLE 的 slot，腾位严格受 `enabled`/`auto_writeback_enable`/唤醒保护/模式约束并在不可写时周期退避；`LEGACY_SWAP` 允许 S4、纯 zram 禁用 S5；配额预留提升至 32 页且仅按实际提交页扣减；队列去重修复。
-            - EXTRA B：zram 请求对象池化、专用高优先级解压队列 `zram-rb`、同步读路径去 workqueue 转发。
-            - EXTRA C：`simple_lmk` 按 `MemAvailable` 三层门控（`lmk_protect_mb=768`、`lmk_emergency_mb=384`）防止内存充足时误杀后台，受害进程大小改用 `MM_ANONPAGES`。
-            - 安全底线：不解除页表映射（S3/S4 仅用 `ptep_test_and_clear_young()` 清访问位，S4 经原生 `reclaim_pages()`，预取走原生 `read_swap_cache_async()`）；保留 90 秒开机保护期（`boot_grace_ms=90000`）、`swap_frozen_enabled=1`、`min_oom_score_adj=101`。
-            - susfs+kpm 版：使用 SukiSU-Ultra susfs-1.5.5 分支，集成 `susfs-1.5.5.zip` 与 `ksu_change.zip`，启用 `CONFIG_KPM`，并在打包前自动执行 `patch_linux` v0.12.0 修补 Image。
-            - nogki 版：使用 SukiSU-Ultra `nogki` 分支，不解压 susfs 包；用 `ksu_chang_nogik.zip` 修复 `throne_tracker.c` 的 VFS 死锁；显式关闭 `CONFIG_KPM` 与 SUSFS 选项，不注入 KernelPatch。
-            - cas/cmi 与三种形态均采用独立的源码覆盖/还原周期、独立构建目录与独立命名，避免交叉污染。
+            ② SukiSU-Ultra susfs 版（无 KPM）：`N0kernel_cmi_sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
+            ③ SukiSU-Ultra susfs+kpm 版：`N0kernel_cmi_(kpm)sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip`
           files: |
             dist/N0kernel_cmi_*_anykernel3.zip
           fail_on_unmatched_files: true
+
+      - name: Remove deprecated assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 清理改名前遗留的旧资产（同名 tag/Release 覆盖，不新增标签）
+          gh release delete-asset "${{ github.ref_name }}" \
+            "N0kernel_cmi_(susfs+kpm)sukisu-ultra-v3.2.0_${{ github.ref_name }}_anykernel3.zip" -y || true

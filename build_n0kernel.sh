@@ -11,11 +11,13 @@
 #     fork 三个分支的 REPO_BRANCH 已改为各自分支名（不再依赖不存在的 main）
 #   - AnyKernel3 克隆分支 main -> master（仓库默认分支为 master）
 #   - KSU 默认关闭（scripts/config -d KSU）；提供三种互不污染的编译形态：
-#       * 无 root 标准版：默认（不加 --ksu）
-#       * SukiSU-Ultra (susfs+kpm)：--ksu，使用 susfs-1.5.5 分支 + susfs-1.5.5.zip +
-#         ksu_change.zip，开启 CONFIG_KPM，打包前用 patch_linux 修补 Image
-#       * SukiSU-Ultra (无 susfs/kpm)：--ksu-nogki，使用 nogki 分支，不解压 susfs zip，
-#         用 ksu_chang_nogik.zip 修复 throne_tracker.c，显式关闭 CONFIG_KPM/SUSFS，不注入 KernelPatch
+#       * 无 root 标准版：默认（不加 --ksu / --ksu-susfs）
+#       * SukiSU-Ultra (susfs 无 kpm)：--ksu-susfs，使用 susfs-1.5.5 分支 +
+#         susfs-1.5.5.zip + ksu_change.zip，显式关闭 CONFIG_KPM（避免无用代码增大内核体积），
+#         不注入 KernelPatch
+#       * SukiSU-Ultra (susfs+kpm)：--ksu，在上述基础上开启 CONFIG_KPM，
+#         打包前用 patch_linux 修补 Image
+#   - 已弃用无 SUSFS 的 nogki 形态：会导致 root 泄露，银行软件无法打开
 #   - 支持 cas / cmi 双设备；每个设备的 KSU 源覆盖独立 setup/cleanup 隔离，产物另存
 #     build_out/$DEVICE<后缀>/ 并生成各自命名的刷机 zip
 #   - 打包用仓库内 anykernel-$DEVICE/（含定制 anykernel.sh + C 的运行时开关）
@@ -28,7 +30,7 @@
 #   - zip 名中的版本串默认取编译当天日期 YYYYMMDD（可用 KERNEL_TAG 显式覆盖）
 #
 # 用法:
-#   bash build_n0kernel.sh cas|cmi|all [--ksu | --ksu-nogki] [--pack-only] [--local-ak3]
+#   bash build_n0kernel.sh cas|cmi|all [--ksu | --ksu-susfs] [--pack-only] [--local-ak3]
 # 详见 usage()。
 
 set -e
@@ -55,12 +57,13 @@ usage() {
   all          一次编译 cas + cmi（每个设备编译后立即另存 build_out/$DEVICE/）
 
 选项:
+  --ksu-susfs  SukiSU-Ultra (susfs 无 kpm)：拉取 susfs-1.5.5 分支 + susfs-1.5.5.zip +
+               ksu_change.zip，显式关闭 CONFIG_KPM（避免无用代码增大内核体积），
+               不执行 patch_linux；
+               产物命名 N0kernel_<dev>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
   --ksu        SukiSU-Ultra (susfs+kpm)：拉取 susfs-1.5.5 分支 + susfs-1.5.5.zip +
                ksu_change.zip，开启 CONFIG_KPM，打包前执行 patch_linux 修补 Image；
-               产物命名 N0kernel_<dev>_(susfs+kpm)sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
-  --ksu-nogki  SukiSU-Ultra (无 susfs/kpm)：拉取 nogki 分支，不解压 susfs 包，
-               仅用 ksu_chang_nogik.zip 覆盖 throne_tracker.c，关闭 CONFIG_KPM/SUSFS；
-               产物命名 N0kernel_<dev>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
+               产物命名 N0kernel_<dev>_(kpm)sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
   --pack-only  仅用 build_out/ 下已有 Image+dtb 打包刷机 zip（不编译）
   --local-ak3  跳过 AnyKernel3 clone，直接用仓库内置 anykernel-$DEVICE/ 模板
   -h/--help    显示本帮助
@@ -74,20 +77,20 @@ usage() {
 示例:
   bash build_n0kernel.sh cas                    # 无 root 标准版
   bash build_n0kernel.sh all
+  bash build_n0kernel.sh cmi --ksu-susfs        # susfs 无 kpm 版
   bash build_n0kernel.sh cmi --ksu              # susfs+kpm 版
-  bash build_n0kernel.sh cmi --ksu-nogki        # 无 susfs/kpm 版
-  bash build_n0kernel.sh cmi --ksu-nogki --local-ak3
+  bash build_n0kernel.sh cmi --ksu-susfs --local-ak3
   OUT_DIR=/workspace bash build_n0kernel.sh all --pack-only --local-ak3
 EOF
 }
 
 [ $# -ge 1 ] || { usage; exit 1; }
 DEVICE_ARG=$1; shift
-KSU=0; KSU_NOGKI=0; PACK_ONLY=0; LOCAL_AK3=0
+KSU=0; KSU_ENABLE_KPM=0; PACK_ONLY=0; LOCAL_AK3=0
 for arg in "$@"; do
   case "$arg" in
-    --ksu)       KSU=1; KSU_NOGKI=0;;
-    --ksu-nogki) KSU=1; KSU_NOGKI=1;;
+    --ksu)       KSU=1; KSU_ENABLE_KPM=1;;
+    --ksu-susfs) KSU=1; KSU_ENABLE_KPM=0;;
     --pack-only) PACK_ONLY=1;;
     --local-ak3) LOCAL_AK3=1;;
     -h|--help)   usage; exit 0;;
@@ -101,18 +104,18 @@ case "$DEVICE_ARG" in
 esac
 
 # 三种形态产物独立命名/独立目录，绝不互相覆盖：
-#   无 root:            N0kernel_<dev>_<tag>_anykernel3.zip
-#   susfs+kpm:          N0kernel_<dev>_(susfs+kpm)sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
-#   无 susfs/kpm(nogki): N0kernel_<dev>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
+#   无 root:     N0kernel_<dev>_<tag>_anykernel3.zip
+#   susfs 无 kpm: N0kernel_<dev>_sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
+#   susfs+kpm:   N0kernel_<dev>_(kpm)sukisu-ultra-v3.2.0_<tag>_anykernel3.zip
 OUT_SUFFIX=""
 KSU_VARIANT=""
 if [ "$KSU" = "1" ]; then
-  if [ "$KSU_NOGKI" = "1" ]; then
-    OUT_SUFFIX="_sukisu-ultra-v3.2.0"
-    KSU_VARIANT="sukisu-ultra-nogki"
-  else
-    OUT_SUFFIX="_(susfs+kpm)sukisu-ultra-v3.2.0"
+  if [ "$KSU_ENABLE_KPM" = "1" ]; then
+    OUT_SUFFIX="_(kpm)sukisu-ultra-v3.2.0"
     KSU_VARIANT="sukisu-ultra-susfskpm"
+  else
+    OUT_SUFFIX="_sukisu-ultra-v3.2.0"
+    KSU_VARIANT="sukisu-ultra-susfs"
   fi
 fi
 
@@ -205,22 +208,15 @@ KSU_BASELINE="$ROOT/.ksu_baseline_modified"
 KSU_NOW="$ROOT/.ksu_now_modified"
 KSU_BACKUP_DIR="$ROOT/.ksu_backup"
 KSU_REPO="mmxdxmm/SukiSU-Ultra"
-# 按编译形态选择 SukiSU-Ultra 分支与补丁覆盖：
-#   --ksu       -> susfs-1.5.5 分支 + susfs-1.5.5.zip + ksu_change.zip（带 SUSFS/KPM）
-#   --ksu-nogki -> nogki 分支，仅 ksu_chang_nogik.zip 修 throne_tracker.c（无 SUSFS/KPM）
+# 两种 KSU 形态统一使用 susfs-1.5.5 分支 + susfs-1.5.5.zip + ksu_change.zip，
+# 差别只在 CONFIG_KPM（--ksu 开启，--ksu-susfs 显式关闭）：
+#   --ksu       -> 带 SUSFS + KPM，打包前注入 KernelPatch
+#   --ksu-susfs -> 带 SUSFS、无 KPM，不注入 KernelPatch
 KSU_BRANCH="susfs-1.5.5"
 KSU_CHANGE_ZIP="ksu_change.zip"
-KSU_HAS_SUSFS=1
-KSU_ENABLE_KPM=1
-if [ "$KSU_NOGKI" = "1" ]; then
-  KSU_BRANCH="nogki"
-  KSU_CHANGE_ZIP="ksu_chang_nogik.zip"
-  KSU_HAS_SUSFS=0
-  KSU_ENABLE_KPM=0
-fi
-KSU_BUILD_DESC="$KSU_BRANCH"
-[ "$KSU_HAS_SUSFS" = "1" ] && KSU_BUILD_DESC="$KSU_BRANCH + susfs-1.5.5.zip (susfs+kpm)" || \
-  KSU_BUILD_DESC="$KSU_BRANCH (no susfs/kpm)"
+KSU_BUILD_DESC="$KSU_BRANCH + susfs-1.5.5.zip"
+[ "$KSU_ENABLE_KPM" = "1" ] && KSU_BUILD_DESC="$KSU_BUILD_DESC (susfs+kpm)" || \
+  KSU_BUILD_DESC="$KSU_BUILD_DESC (susfs, no kpm)"
 # 与分支对应的集成入口
 KSU_SETUP_URL="https://raw.githubusercontent.com/mmxdxmm/SukiSU-Ultra/${KSU_BRANCH}/kernel/setup.sh"
 
@@ -310,19 +306,14 @@ setup_ksu() {
     sed -i "/endmenu/i\source \"drivers/kernelsu/Kconfig\"" "$ROOT/drivers/Kconfig"
   grep -q 'kernelsu/' "$ROOT/drivers/Makefile" || \
     printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> "$ROOT/drivers/Makefile"
-  # 3) 源码覆盖：仅 susfs+kpm 形态解压 susfs-1.5.5.zip；nogki 形态保持内核源码原样
+  # 3) 源码覆盖：两种 KSU 形态都解压 susfs-1.5.5.zip（SUSFS 隐藏必须编译进内核）
   : > "$KSU_OVERLAY_LIST"
-  if [ "$KSU_HAS_SUSFS" = "1" ]; then
-    unzip -Z1 "$ROOT/susfs-1.5.5.zip" | grep -v '/$' >> "$KSU_OVERLAY_LIST"
-    unzip -o -q "$ROOT/susfs-1.5.5.zip" -d "$ROOT"
-    # 重打包后的 zip 直接携带修好的 sched.h / kallsyms.c，只做静态断言
-    verify_susfs_sched_fields
-    verify_std_kallsyms_layout
-  else
-    echo "[KSU] nogki 形态：略过 susfs-1.5.5.zip 解压与 sched.h 校验"
-    verify_std_kallsyms_layout
-  fi
-  # 4) 关键：用 ksu_change.zip / ksu_chang_nogik.zip 修复「安装新应用卡死」VFS 死锁
+  unzip -Z1 "$ROOT/susfs-1.5.5.zip" | grep -v '/$' >> "$KSU_OVERLAY_LIST"
+  unzip -o -q "$ROOT/susfs-1.5.5.zip" -d "$ROOT"
+  # 重打包后的 zip 直接携带修好的 sched.h / kallsyms.c，只做静态断言
+  verify_susfs_sched_fields
+  verify_std_kallsyms_layout
+  # 4) 关键：用 ksu_change.zip 修复「安装新应用卡死」VFS 死锁
   unzip -Z1 "$ROOT/$KSU_CHANGE_ZIP" | grep -v '/$' >> "$KSU_OVERLAY_LIST"
   unzip -o -q "$ROOT/$KSU_CHANGE_ZIP" -d "$ROOT"
   grep -q "pkg_name_node" "$ROOT/KernelSU/kernel/throne_tracker.c" || {
@@ -496,21 +487,17 @@ summarize_build_log() {
 
 apply_ksu_switch() {
   if [ "$KSU" = "1" ]; then
-    if [ "$KSU_NOGKI" = "1" ]; then
-      # nogki 形态：只启用 KSU；显式关闭 KPM，不开启任何 SUSFS 选项
-      # （nogki 分支 Kconfig 也没有 SUSFS/KPM 以外相关项，避免增加冗余代码与
-      #   olddefconfig 出现不存在的选项）
-      scripts/config --file out/.config \
-        -e KSU \
-        -d CONFIG_KPM
+    scripts/config --file out/.config \
+      -e KSU \
+      -e KSU_SUSFS \
+      -e KSU_SUSFS_SUS_OVERLAYFS \
+      -e CONFIG_KSU_SUSFS_SUS_SU
+    if [ "$KSU_ENABLE_KPM" = "1" ]; then
+      scripts/config --file out/.config -e CONFIG_KPM
     else
-      # susfs+kpm 形态
-      scripts/config --file out/.config \
-        -e KSU \
-        -e KSU_SUSFS \
-        -e KSU_SUSFS_SUS_OVERLAYFS \
-        -e CONFIG_KSU_SUSFS_SUS_SU \
-        -e CONFIG_KPM
+      # 显式禁用 KPM：避免编译 kpm/ 对象及其 select KALLSYMS_ALL 带来的无用代码
+      scripts/config --file out/.config -d CONFIG_KPM
+      echo "[KSU] 已显式禁用 CONFIG_KPM（susfs 无 kpm 形态，避免无用代码增大内核体积）"
     fi
   else
     scripts/config --file out/.config \
@@ -530,20 +517,17 @@ verify_ksu_variant_config() {
   fi
   grep -qx 'CONFIG_KSU=y' "$cfg" || {
     echo "[verify] CONFIG_KSU=y 未生效"; exit 1; }
-  if [ "$KSU_NOGKI" = "1" ]; then
-    if grep -q '^CONFIG_KPM=y' "$cfg"; then
-      echo "[verify] nogki 形态不应开启 CONFIG_KPM"; exit 1
-    fi
-    if grep -q '^CONFIG_KSU_SUSFS.*=y' "$cfg"; then
-      echo "[verify] nogki 形态不应开启任何 CONFIG_KSU_SUSFS* 选项"; exit 1
-    fi
-    echo "[verify] nogki 形态配置 OK：KSU=y, CONFIG_KPM=n, SUSFS=n"
-  else
+  grep -qx 'CONFIG_KSU_SUSFS=y' "$cfg" || {
+    echo "[verify] 缺少 CONFIG_KSU_SUSFS=y（无 SUSFS 会导致 root 泄露，拒绝编译）"; exit 1; }
+  if [ "$KSU_ENABLE_KPM" = "1" ]; then
     grep -qx 'CONFIG_KPM=y' "$cfg" || {
       echo "[verify] susfs+kpm 形态缺少 CONFIG_KPM=y"; exit 1; }
-    grep -qx 'CONFIG_KSU_SUSFS=y' "$cfg" || {
-      echo "[verify] susfs+kpm 形态缺少 CONFIG_KSU_SUSFS=y"; exit 1; }
     echo "[verify] susfs+kpm 形态配置 OK：KSU=y, CONFIG_KSU_SUSFS=y, CONFIG_KPM=y"
+  else
+    if grep -q '^CONFIG_KPM=y' "$cfg"; then
+      echo "[verify] susfs 无 kpm 形态不应开启 CONFIG_KPM"; exit 1
+    fi
+    echo "[verify] susfs 无 kpm 形态配置 OK：KSU=y, CONFIG_KSU_SUSFS=y, CONFIG_KPM=n"
   fi
 }
 
@@ -664,17 +648,17 @@ for DEVICE in $DEVICES; do
   verify_memopt_config
   verify_ksu_variant_config
   if [ "$KSU" = "1" ]; then
-    if [ "$KSU_NOGKI" = "1" ]; then
-      grep -q -- "-- KPM is disabled" "$BUILD_LOG" || {
-        echo "[verify] nogki 构建日志缺少 KPM disabled 标记"; exit 1; }
-    else
+    if [ "$KSU_ENABLE_KPM" = "1" ]; then
       grep -q -- "-- KPM is enabled" "$BUILD_LOG" || {
         echo "[verify] susfs+kpm 构建日志缺少 KPM enabled 标记"; exit 1; }
+    else
+      grep -q -- "-- KPM is disabled" "$BUILD_LOG" || {
+        echo "[verify] susfs 无 kpm 构建日志缺少 KPM disabled 标记"; exit 1; }
     fi
   fi
   summarize_build_log "$BUILD_LOG"
   [ -f out/arch/arm64/boot/Image ] || { echo "编译失败：未生成 Image"; exit 1; }
-  if [ "$KSU" = "1" ] && [ "$KSU_NOGKI" != "1" ]; then
+  if [ "$KSU" = "1" ] && [ "$KSU_ENABLE_KPM" = "1" ]; then
     # 仅 susfs+kpm 形态注入 KernelPatch(kpimg/SukiSU KPM)；无 kpm 形态保持原始 Image
     patch_kernel_image
   fi
